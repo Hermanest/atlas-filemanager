@@ -66,25 +66,29 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         if self.cloud_add_inputs.is_none() {
+            let init_name = self.state.cloud.add_form.name.clone();
+            let init_host = self.state.cloud.add_form.host.clone();
+            let init_port = self.state.cloud.add_form.port.clone();
+            let init_user = self.state.cloud.add_form.user.clone();
             self.cloud_add_inputs = Some(CloudAddInputs {
                 name: crate::ui::text_input::single_line(
                     window,
                     cx,
                     rust_i18n::t!("cloud_field_name").as_ref(),
-                    "",
+                    &init_name,
                 ),
                 host: crate::ui::text_input::single_line(
                     window,
                     cx,
                     rust_i18n::t!("cloud_field_host").as_ref(),
-                    "",
+                    &init_host,
                 ),
-                port: crate::ui::text_input::single_line(window, cx, "22", ""),
+                port: crate::ui::text_input::single_line(window, cx, "22", &init_port),
                 user: crate::ui::text_input::single_line(
                     window,
                     cx,
                     rust_i18n::t!("cloud_field_user").as_ref(),
-                    "",
+                    &init_user,
                 ),
                 password: cx.new(|cx| {
                     InputState::new(window, cx)
@@ -360,7 +364,60 @@ impl App {
                                 }),
                         )
                         .when(native_smb, |col| {
-                            col.child(
+                            let current_host = host_input.read(cx).value().to_string();
+                            let server_key = atlas_model::network_share::server_of(&current_host)
+                                .trim()
+                                .to_ascii_lowercase();
+                            let shares = self
+                                .network_host_shares
+                                .get(&server_key)
+                                .cloned()
+                                .unwrap_or_default();
+                            col.when(!shares.is_empty(), |col| {
+                                let mut pills = h_flex().w_full().gap_1().flex_wrap();
+                                for share_path in shares {
+                                    let label = atlas_model::network_share::default_share_name(
+                                        &share_path,
+                                    )
+                                    .to_string();
+                                    let host_entity = host_input.clone();
+                                    let name_entity = name_input.clone();
+                                    let full_share = share_path.clone();
+                                    let share_label = label.clone();
+                                    pills = pills.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "share-pill-{}",
+                                                share_path
+                                            )))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_xs()
+                                            .text_color(fg)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(accent.opacity(0.18)).border_color(accent))
+                                            .child(label)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                move |_ev, window, cx| {
+                                                    let full = full_share.clone();
+                                                    let nm = share_label.clone();
+                                                    host_entity.update(cx, |input, cx| {
+                                                        input.set_value(full, window, cx);
+                                                    });
+                                                    name_entity.update(cx, |input, cx| {
+                                                        input.set_value(nm, window, cx);
+                                                    });
+                                                },
+                                            ),
+                                    );
+                                }
+                                col.child(pills)
+                            })
+                            .child(
                                 div()
                                     .text_xs()
                                     .text_color(muted)

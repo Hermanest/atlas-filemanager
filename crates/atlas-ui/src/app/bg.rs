@@ -13,6 +13,248 @@ use atlas_model::preview_cache::ImageData;
 use atlas_model::tab::LoadState;
 
 impl App {
+    pub(crate) fn invalidate_folder_sizes_for(&mut self, path: &std::path::Path) {
+        if self.folder_size_cache.is_empty() {
+            return;
+        }
+        for ancestor in path.ancestors() {
+            self.folder_size_cache.remove(ancestor);
+        }
+        self.folder_size_cache
+            .retain(|cached, _| !cached.starts_with(path));
+    }
+
+    pub(crate) fn request_folder_sizes(&mut self, tab: atlas_model::pane::TabId, op_id: u64) {
+        if let Some(prev) = self.folder_size_cancels.remove(&tab) {
+            prev.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if !self.state.settings.show_folder_sizes {
+            return;
+        }
+        let is_local_dir = self
+            .tab_data_for(tab)
+            .is_some_and(|pane| pane.location.fs_dir().is_some());
+        if !is_local_dir {
+            return;
+        }
+
+        let mut dirs = Vec::new();
+        let mut cached_skip = HashSet::new();
+        let mut immediate_hits = Vec::new();
+        if let Some(ts) = self.state.tab_states.get(&tab) {
+            if ts.last_nav_op_id != op_id {
+                return;
+            }
+            for entry in ts.entries.iter() {
+                if entry.kind() == atlas_model::file_entry::FileKind::Dir && !entry.is_symlink() {
+                    let path = entry.path();
+                    if let Some(&bytes) = self.folder_size_cache.get(&path) {
+                        cached_skip.insert(path.clone());
+                        if entry.size() != Some(bytes) {
+                            immediate_hits.push((path.clone(), bytes));
+                        }
+                    }
+                    dirs.push(path);
+                }
+            }
+        }
+        if dirs.is_empty() {
+            return;
+        }
+
+        if !immediate_hits.is_empty() {
+            self.apply_folder_size_batch(tab, op_id, &immediate_hits);
+        }
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.folder_size_cancels.insert(tab, cancel.clone());
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            atlas_core::fs::folder_sizes::resolve_folder_sizes(
+                &dirs,
+                &cached_skip,
+                &cancel,
+                |batch| {
+                    if !batch.is_empty() {
+                        let _ = tx.send(BgResult::FolderSizesReady {
+                            tab,
+                            op_id,
+                            sizes: batch,
+                        });
+                    }
+                },
+            );
+        });
+    }
+
+    pub(crate) fn apply_folder_size_batch(
+        &mut self,
+        tab: atlas_model::pane::TabId,
+        op_id: u64,
+        sizes: &[(PathBuf, u64)],
+    ) -> bool {
+        if sizes.is_empty() || !self.state.settings.show_folder_sizes {
+            return false;
+        }
+        if self.folder_size_cache.len() + sizes.len() > 20_000 {
+            self.folder_size_cache.clear();
+        }
+        let mut updates = std::collections::HashMap::with_capacity(sizes.len());
+        for (path, bytes) in sizes {
+            self.folder_size_cache.insert(path.clone(), *bytes);
+            updates.insert(path.as_path(), *bytes);
+        }
+        let Some(tab_meta) = self.tab_data_for(tab).map(|p| {
+            (
+                p.sort_col.clone(),
+                p.sort_dir.clone(),
+                p.folder_order,
+                p.view_mode == atlas_model::settings::ViewMode::Tree,
+            )
+        }) else {
+            return false;
+        };
+        let (sort_col, sort_dir, folder_order, is_tree) = tab_meta;
+        let mut changed = false;
+        if let Some(ts) = self.state.tab_states.get_mut(&tab) {
+            if ts.last_nav_op_id != op_id {
+                return false;
+            }
+            let mut next_entries = ts.entries.to_vec();
+            for entry in &mut next_entries {
+                if entry.kind() == atlas_model::file_entry::FileKind::Dir {
+                    if let Some(&bytes) = updates.get(entry.path().as_path()) {
+                        if entry.size() != Some(bytes) {
+                            *entry = entry.with_size(Some(bytes));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                if sort_col == atlas_model::file_entry::SortColumn::Size {
+                    atlas_core::fs::list::sort_entries(
+                        &mut next_entries,
+                        &sort_col,
+                        &sort_dir,
+                        folder_order,
+                    );
+                }
+                ts.mutate_preserving_selection(is_tree, |ts| {
+                    ts.set_entries(next_entries.into());
+                });
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn refresh_all_folder_sizes(&mut self) {
+        let tabs: Vec<(atlas_model::pane::TabId, u64)> = self
+            .state
+            .tab_states
+            .iter()
+            .map(|(&id, ts)| (id, ts.last_nav_op_id))
+            .collect();
+        if self.state.settings.show_folder_sizes {
+            for (tab, op_id) in tabs {
+                self.request_folder_sizes(tab, op_id);
+            }
+        } else {
+            for (_, cancel) in self.folder_size_cancels.drain() {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            for (tab, _) in tabs {
+                let is_tree = self.tab_data_for(tab).is_some_and(|p| {
+                    p.view_mode == atlas_model::settings::ViewMode::Tree
+                });
+                if let Some(ts) = self.state.tab_states.get_mut(&tab) {
+                    let mut entries = ts.entries.to_vec();
+                    let mut changed = false;
+                    for entry in &mut entries {
+                        if entry.kind() == atlas_model::file_entry::FileKind::Dir
+                            && entry.size().is_some()
+                        {
+                            *entry = entry.with_size(None);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        ts.mutate_preserving_selection(is_tree, |ts| {
+                            ts.set_entries(entries.into());
+                        });
+                    }
+                }
+            }
+            self.dirty_all_panes = true;
+        }
+    }
+
+    /// Launch a non-blocking LAN discovery scan (WS-Discovery + mDNS/DNS-SD + Linux Avahi).
+    pub(crate) fn scan_network_hosts(&mut self) {
+        if self.network_scanning {
+            return;
+        }
+        self.network_scanning = true;
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let hosts = atlas_core::fs::network_discovery::discover_network_hosts(
+                std::time::Duration::from_millis(1600),
+            );
+            let _ = tx.send(BgResult::NetworkScanComplete(hosts));
+        });
+    }
+
+    /// Open the network/cloud connection dialog pre-filled for a discovered LAN host.
+    #[cfg(feature = "provider-host")]
+    pub(crate) fn open_discovered_host(
+        &mut self,
+        host: atlas_model::network_share::DiscoveredHost,
+    ) {
+        use atlas_model::cloud_state::AddRemoteKind;
+
+        let kind = if host.services.iter().any(|s| s == "SMB" || s == "WSD") {
+            AddRemoteKind::Smb
+        } else if host.services.iter().any(|s| s == "SFTP") {
+            AddRemoteKind::Sftp
+        } else if host.services.iter().any(|s| s == "WebDAV") {
+            AddRemoteKind::WebDav
+        } else if host.services.iter().any(|s| s == "FTP") {
+            AddRemoteKind::Ftp
+        } else {
+            AddRemoteKind::Smb
+        };
+
+        let host_value = if cfg!(windows) && kind == AddRemoteKind::Smb {
+            format!(r"\\{}\", host.host)
+        } else {
+            host.host.clone()
+        };
+
+        self.state.cloud.add_form.kind = kind;
+        self.state.cloud.add_form.name = host.name;
+        self.state.cloud.add_form.host = host_value;
+        self.state.cloud.add_form.port.clear();
+        self.state.cloud.add_form.user.clear();
+        self.state.cloud.add_form.password.clear();
+        self.state.cloud.last_error = None;
+        self.state.cloud.share_connecting = false;
+        self.cloud_add_inputs = None;
+        self.state.cloud.show_add_dialog = true;
+
+        #[cfg(windows)]
+        if kind == AddRemoteKind::Smb {
+            let server = host.host;
+            let tx = self.tx.clone();
+            self.rt.spawn_blocking(move || {
+                let shares = atlas_win_space::network_share::list_server_shares(&server);
+                let _ = tx.send(BgResult::NetworkServerShares {
+                    host: server,
+                    shares,
+                });
+            });
+        }
+    }
+
     /// Release unused COM DLLs once startup has settled, without forcing 60
     /// back-to-back redraw frames (which kept `GetMessageW` busy and left the
     /// Windows `IDC_APPSTARTING` loader cursor spinning after launch).
@@ -846,7 +1088,24 @@ impl App {
                         self.pane_items_appear
                             .insert(tab, std::time::Instant::now());
                     }
+                    self.request_folder_sizes(tab, op_id);
                     info.notify_panes.push(tab);
+                }
+                BgResult::FolderSizesReady { tab, op_id, sizes } => {
+                    if self.apply_folder_size_batch(tab, op_id, &sizes) {
+                        info.notify_panes.push(tab);
+                    }
+                }
+                BgResult::NetworkScanComplete(hosts) => {
+                    self.network_scanning = false;
+                    self.network_scanned_once = true;
+                    self.discovered_hosts = hosts;
+                    info.changed = true;
+                }
+                BgResult::NetworkServerShares { host, shares } => {
+                    self.network_host_shares
+                        .insert(host.to_ascii_lowercase(), shares);
+                    info.changed = true;
                 }
                 BgResult::MillerListed {
                     tab,
@@ -945,17 +1204,24 @@ impl App {
                     }
                     self.nucleo.reset();
                     self.goto_index_root = None;
+                    self.invalidate_folder_sizes_for(&directory);
                     for change in &changes {
                         match change {
                             atlas_model::app_state::FsChange::Remove(path) => {
+                                self.invalidate_folder_sizes_for(path);
                                 self.thumb_textures.remove(path)
                             }
                             atlas_model::app_state::FsChange::Upsert(entry) => {
-                                self.thumb_textures.remove(&entry.path())
+                                let p = entry.path();
+                                self.invalidate_folder_sizes_for(&p);
+                                self.thumb_textures.remove(&p)
                             }
                             atlas_model::app_state::FsChange::Rename { from, entry } => {
+                                let p = entry.path();
+                                self.invalidate_folder_sizes_for(from);
+                                self.invalidate_folder_sizes_for(&p);
                                 self.thumb_textures.remove(from);
-                                self.thumb_textures.remove(&entry.path());
+                                self.thumb_textures.remove(&p);
                             }
                         }
                     }
@@ -1016,6 +1282,13 @@ impl App {
                             },
                         );
                         self.file_filter_projections.remove(&id);
+                        if listing {
+                            if let Some(op_id) =
+                                self.state.tab_states.get(&id).map(|ts| ts.last_nav_op_id)
+                            {
+                                self.request_folder_sizes(id, op_id);
+                            }
+                        }
                         info.notify_panes.push(id);
                     }
                 }
@@ -1023,6 +1296,7 @@ impl App {
                     if atlas_core::fs::paths::is_recycle_bin_path(&changed_path) {
                         self.refresh_recycle_bin_feedback();
                     }
+                    self.invalidate_folder_sizes_for(&changed_path);
                     self.nucleo.reset();
                     self.goto_index_root = None;
                     // Refresh any pane watching the directory containing the changed path

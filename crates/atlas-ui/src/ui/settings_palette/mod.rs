@@ -1050,6 +1050,24 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
         SettingDef {
+            id: "show-folder-sizes",
+            category: Category::Files,
+            icon: AtlasIcon::Folder,
+            title: "settings_show_folder_sizes",
+            desc: Some("sp_show_folder_sizes_desc"),
+            keywords: "folder size tamaño carpetas directories mft usn disk espacio bytes",
+            control: Control::Toggle {
+                get: |app| app.state.settings.show_folder_sizes,
+                set: |app, on| {
+                    if app.state.settings.show_folder_sizes != on {
+                        app.state.settings.show_folder_sizes = on;
+                        app.refresh_all_folder_sizes();
+                    }
+                },
+                default: Some(|s| s.show_folder_sizes),
+            },
+        },
+        SettingDef {
             id: "single-click-folders",
             category: Category::Files,
             icon: AtlasIcon::CursorClick,

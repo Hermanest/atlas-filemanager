@@ -313,6 +313,16 @@ pub struct App {
     pub(crate) recycle_bin_status_checked: bool,
     pub(crate) recycle_bin_status_dirty: bool,
     pub(crate) recycle_bin_icon_dirty: bool,
+    /// Cached recursive directory sizes (invalidated on live filesystem changes).
+    pub(crate) folder_size_cache: HashMap<PathBuf, u64>,
+    /// Per-pane cancel flag for any in-flight folder-size resolution job.
+    pub(crate) folder_size_cancels: HashMap<TileId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// LAN hosts discovered via WS-Discovery, mDNS/DNS-SD, and (Linux) Avahi.
+    pub(crate) discovered_hosts: Vec<atlas_model::network_share::DiscoveredHost>,
+    pub(crate) network_scanning: bool,
+    pub(crate) network_scanned_once: bool,
+    /// Windows: visible SMB shares enumerated for discovered servers (keyed by lowercase host).
+    pub(crate) network_host_shares: HashMap<String, Vec<String>>,
     pub(crate) view_selection_pending: HashMap<TileId, crate::ui::view_continuity::ViewSelection>,
     pub(crate) tab_reorder_preview: Option<crate::ui::tab_reorder::TabReorderPreview>,
     pub(crate) view_scroll_pending: HashMap<TileId, (atlas_model::location::Location, PathBuf)>,

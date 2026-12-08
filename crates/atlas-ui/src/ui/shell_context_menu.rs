@@ -19,7 +19,7 @@ use atlas_model::settings::ViewMode;
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
 use gpui::{
     div, px, AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, RenderImage, Styled, Window,
+    MouseButton, ParentElement, Pixels, Point, RenderImage, ScrollWheelEvent, Styled, Window,
 };
 use gpui_component::{kbd::Kbd, ActiveTheme};
 
@@ -42,9 +42,23 @@ pub(crate) struct UiNativeItem {
     pub is_default: bool,
 }
 
-// Shell command ids are bounded; reserve one local id for the combined group.
+// Shell command ids are bounded; reserve local ids for combined groups.
 const OPEN_WITH_GROUP: u32 = u32::MAX;
 const VIEW_GROUP: u32 = u32::MAX - 1;
+#[cfg(windows)]
+const NEW_GROUP: u32 = u32::MAX - 2;
+
+/// One open cascading flyout submenu panel anchored beside its parent item.
+#[derive(Clone, Debug)]
+pub(crate) struct FlyoutLevel {
+    pub id: u32,
+    /// Window-logical Y coordinate of the parent row that opened this flyout.
+    pub anchor_y: f32,
+    /// Selected selectable-row ordinal within this flyout (`None` until hovered/focused).
+    pub selected: Option<usize>,
+    /// Scroll offset for tall flyout menus (e.g., long Send To / New lists).
+    pub scroll_top: f32,
+}
 
 fn native_open_with(item: &UiNativeItem) -> bool {
     if item
@@ -148,14 +162,21 @@ pub(crate) struct CtxMenuState {
     pub selected: usize,
     /// Keyboard navigation requested that the selected row be scrolled into view.
     pub scroll_to_selected: bool,
-    /// Inline-expanded submenu ids (no query / tree mode).
+    /// Inline-expanded submenu ids (retained for title-preservation across stale refresh).
     pub expanded: HashSet<u32>,
+    /// Open cascading flyout submenu panels (level 0 = child of root, level 1 = nested, ...).
+    pub flyouts: Vec<FlyoutLevel>,
+    /// Active keyboard focus level: `0` = root panel, `1..=flyouts.len()` = flyout panel.
+    pub active_level: usize,
     /// True when opened on empty space (background), not on a file selection.
     pub background: bool,
     /// Extension commands that apply to the current selection (prefix `ext.`).
     pub ext_cmds: Vec<CommandRef>,
     /// Associated system desktop applications for "Open with..."
     pub desktop_apps: Vec<atlas_core::fs::desktop_apps::DesktopApp>,
+    /// Cached Windows `ShellNew` templates for the background "New" submenu.
+    #[cfg(windows)]
+    pub shell_new_templates: Vec<atlas_win_space::shell_new::ShellNewTemplate>,
 }
 
 /// Atlas's own commands. Each maps to a label, icon and a boxed gpui action that
@@ -450,6 +471,13 @@ enum CtxRow {
         active: bool,
         depth: u8,
     },
+    #[cfg(windows)]
+    ShellNewTemplate {
+        index: usize,
+        label: String,
+        ext: String,
+        depth: u8,
+    },
 }
 
 impl CtxRow {
@@ -461,7 +489,16 @@ impl CtxRow {
                 | CtxRow::Native { .. }
                 | CtxRow::DesktopApp { .. }
                 | CtxRow::View { .. }
-        )
+        ) || {
+            #[cfg(windows)]
+            {
+                matches!(self, CtxRow::ShellNewTemplate { .. })
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        }
     }
 }
 
@@ -605,9 +642,13 @@ impl App {
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
+            flyouts: Vec::new(),
+            active_level: 0,
             background: false,
             ext_cmds,
             desktop_apps,
+            #[cfg(windows)]
+            shell_new_templates: Vec::new(),
         });
         // Cached pane content must drop its tooltip builder even if the pointer
         // has not moved (including a menu opened from the keyboard).
@@ -701,24 +742,29 @@ impl App {
                         self.ctx_native.items.insert(key, ui.clone());
                     }
                     if let Some(m) = self.ctx_menu.as_mut() {
-                        // Command ids changed: carry expanded submenus over by title.
-                        let mut reopen = Vec::new();
-                        let open_with_expanded = m.expanded.contains(&OPEN_WITH_GROUP);
-                        let view_expanded = m.expanded.contains(&VIEW_GROUP);
+                        // Command ids changed: carry open flyout submenus over by title.
+                        let mut reopen_flyouts: Vec<(Option<u32>, Option<String>, f32)> =
+                            Vec::new();
+                        let open_with_open = m.flyouts.iter().any(|f| f.id == OPEN_WITH_GROUP);
                         if m.stale {
-                            expanded_titles(&m.native, &m.expanded, &mut reopen);
+                            for f in &m.flyouts {
+                                let special = f.id == OPEN_WITH_GROUP
+                                    || f.id == VIEW_GROUP
+                                    || f.id == NEW_GROUP;
+                                if special {
+                                    reopen_flyouts.push((Some(f.id), None, f.anchor_y));
+                                } else if let Some(title) = submenu_title_by_id(&m.native, f.id) {
+                                    reopen_flyouts.push((None, Some(title), f.anchor_y));
+                                }
+                            }
                             m.expanded.clear();
+                            m.flyouts.clear();
+                            m.active_level = 0;
                         }
                         m.native = ui;
-                        if open_with_expanded {
-                            m.expanded.insert(OPEN_WITH_GROUP);
-                        }
-                        if view_expanded {
-                            m.expanded.insert(VIEW_GROUP);
-                        }
                         m.loading = false;
                         m.stale = false;
-                        if open_with_expanded {
+                        if open_with_open {
                             for item in m.native.iter().filter(|item| {
                                 native_open_with(item)
                                     && submenu_children_missing(std::slice::from_ref(item), item.id)
@@ -729,10 +775,21 @@ impl App {
                                 });
                             }
                         }
-                        for title in reopen {
-                            if let Some(sub) = submenu_id_by_title(&m.native, &title) {
-                                m.expanded.insert(sub);
-                                if submenu_children_missing(&m.native, sub) {
+                        for (special_id, title, anchor_y) in reopen_flyouts {
+                            let resolved = special_id
+                                .or_else(|| title.as_deref().and_then(|t| submenu_id_by_title(&m.native, t)));
+                            if let Some(sub) = resolved {
+                                m.flyouts.push(FlyoutLevel {
+                                    id: sub,
+                                    anchor_y,
+                                    selected: None,
+                                    scroll_top: 0.0,
+                                });
+                                if sub != OPEN_WITH_GROUP
+                                    && sub != VIEW_GROUP
+                                    && sub != NEW_GROUP
+                                    && submenu_children_missing(&m.native, sub)
+                                {
                                     handle.send(
                                         crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
                                             id: m.menu_id,
@@ -894,72 +951,61 @@ impl App {
             });
 
         let q = query.trim();
+        let active_root_flyout = state.flyouts.first().map(|f| f.id);
         let rows = if q.is_empty() {
-            // Tree mode: Atlas section, separator, native tree (loading skeleton).
+            // Tree mode: submenus stay compact single rows and cascade sideways as
+            // hover flyout panels instead of expanding inline down the column.
             let mut rows = Vec::new();
             if state.background {
-                let expanded = state.expanded.contains(&VIEW_GROUP);
                 rows.push(CtxRow::Native {
                     id: VIEW_GROUP,
                     title: rust_i18n::t!("ctx_view").to_string(),
                     icon: None,
                     depth: 0,
                     submenu: true,
-                    expanded,
+                    expanded: active_root_flyout == Some(VIEW_GROUP),
                     disabled: false,
                     is_default: false,
                 });
-                if expanded {
-                    for preset in VIEW_PRESETS {
-                        rows.push(CtxRow::View {
-                            preset: *preset,
-                            active: *preset == current_view,
-                            depth: 1,
-                        });
-                    }
+                #[cfg(windows)]
+                if !state.shell_new_templates.is_empty() {
+                    rows.push(CtxRow::Native {
+                        id: NEW_GROUP,
+                        title: rust_i18n::t!("ctx_new").to_string(),
+                        icon: None,
+                        depth: 0,
+                        submenu: true,
+                        expanded: active_root_flyout == Some(NEW_GROUP),
+                        disabled: false,
+                        is_default: false,
+                    });
                 }
                 rows.push(CtxRow::Separator);
             }
             for (cmd, sep_after) in &atlas_items {
+                // On Windows background menu, New File / New Folder live inside the
+                // cascading "New >" submenu alongside ShellNew templates.
+                #[cfg(windows)]
+                if state.background
+                    && !state.shell_new_templates.is_empty()
+                    && matches!(cmd, AtlasCmd::NewFile | AtlasCmd::NewFolder)
+                {
+                    continue;
+                }
                 rows.push(CtxRow::Atlas { cmd: *cmd });
                 if *cmd == AtlasCmd::Open
                     && (!state.desktop_apps.is_empty() || state.native.iter().any(native_open_with))
                 {
-                    let expanded = state.expanded.contains(&OPEN_WITH_GROUP);
                     rows.push(CtxRow::Native {
                         id: OPEN_WITH_GROUP,
                         title: rust_i18n::t!("open_with").to_string(),
                         icon: None,
                         depth: 0,
                         submenu: true,
-                        expanded,
+                        expanded: active_root_flyout == Some(OPEN_WITH_GROUP),
                         disabled: false,
                         is_default: false,
                     });
-                    if expanded {
-                        for app in &state.desktop_apps {
-                            rows.push(CtxRow::DesktopApp {
-                                app: app.clone(),
-                                depth: 1,
-                            });
-                        }
-                        for native in state.native.iter().filter(|item| native_open_with(item)) {
-                            match &native.kind {
-                                UiItemKind::Submenu {
-                                    children: Some(children),
-                                } => push_native_tree(children, 1, &state.expanded, &mut rows),
-                                UiItemKind::Submenu { children: None } => {
-                                    rows.push(CtxRow::Loading)
-                                }
-                                _ => push_native_tree(
-                                    std::slice::from_ref(native),
-                                    1,
-                                    &state.expanded,
-                                    &mut rows,
-                                ),
-                            }
-                        }
-                    }
                 }
                 if *sep_after {
                     rows.push(CtxRow::Separator);
@@ -981,16 +1027,25 @@ impl App {
             let native: Vec<_> = state
                 .native
                 .iter()
-                .filter(|item| state.background || !native_open_with(item))
+                .filter(|item| {
+                    let hide_open_with = !state.background && native_open_with(item);
+                    #[cfg(windows)]
+                    let hide_native_new = state.background
+                        && !state.shell_new_templates.is_empty()
+                        && native_new_submenu(item);
+                    #[cfg(not(windows))]
+                    let hide_native_new = false;
+                    !hide_open_with && !hide_native_new
+                })
                 .cloned()
                 .collect();
-            push_native_tree(&native, 0, &state.expanded, &mut rows);
+            push_native_level(&native, active_root_flyout, &mut rows);
             if state.loading {
                 rows.push(CtxRow::Loading);
             }
             rows
         } else {
-            // Search mode: flatten every leaf (Atlas + native + ext + apps), rank, emit flat.
+            // Search mode: flatten every leaf (Atlas + native + ext + apps + templates), rank, emit flat.
             let _ = scorer_query;
             let mut cand_titles: Vec<String> = Vec::new();
             let mut cands: Vec<CtxRow> = Vec::new();
@@ -1005,6 +1060,21 @@ impl App {
                     cands.push(CtxRow::View {
                         preset: *preset,
                         active: *preset == current_view,
+                        depth: 0,
+                    });
+                }
+                #[cfg(windows)]
+                for (index, tpl) in state.shell_new_templates.iter().enumerate() {
+                    cand_titles.push(format!(
+                        "{} {} ({})",
+                        rust_i18n::t!("ctx_new"),
+                        tpl.label,
+                        tpl.ext
+                    ));
+                    cands.push(CtxRow::ShellNewTemplate {
+                        index,
+                        label: tpl.label.clone(),
+                        ext: tpl.ext.clone(),
                         depth: 0,
                     });
                 }
@@ -1038,7 +1108,273 @@ impl App {
         sanitize_separators(rows)
     }
 
-    /// Render the context-menu overlay layer (scrim + anchored panel).
+    /// Build direct rows for one cascading flyout submenu panel (`group_id`).
+    fn ctx_submenu_rows(&self, group_id: u32, active_child_flyout: Option<u32>) -> Vec<CtxRow> {
+        let Some(state) = self.ctx_menu.as_ref() else {
+            return Vec::new();
+        };
+        let current_view = self
+            .state
+            .active_tab_data()
+            .map_or(ViewPreset::Details, |tab| {
+                ViewPreset::current(&tab.view_mode, tab.thumbnail_size)
+            });
+        let mut rows = Vec::new();
+        if group_id == VIEW_GROUP {
+            for preset in VIEW_PRESETS {
+                rows.push(CtxRow::View {
+                    preset: *preset,
+                    active: *preset == current_view,
+                    depth: 1,
+                });
+            }
+            return rows;
+        }
+        #[cfg(windows)]
+        if group_id == NEW_GROUP {
+            rows.push(CtxRow::Atlas {
+                cmd: AtlasCmd::NewFolder,
+            });
+            rows.push(CtxRow::Atlas {
+                cmd: AtlasCmd::NewFile,
+            });
+            if !state.shell_new_templates.is_empty() {
+                rows.push(CtxRow::Separator);
+                for (index, tpl) in state.shell_new_templates.iter().enumerate() {
+                    rows.push(CtxRow::ShellNewTemplate {
+                        index,
+                        label: tpl.label.clone(),
+                        ext: tpl.ext.clone(),
+                        depth: 1,
+                    });
+                }
+            }
+            return sanitize_separators(rows);
+        }
+        if group_id == OPEN_WITH_GROUP {
+            for app in &state.desktop_apps {
+                rows.push(CtxRow::DesktopApp {
+                    app: app.clone(),
+                    depth: 1,
+                });
+            }
+            for native in state.native.iter().filter(|item| native_open_with(item)) {
+                match &native.kind {
+                    UiItemKind::Submenu {
+                        children: Some(children),
+                    } => push_native_level(children, active_child_flyout, &mut rows),
+                    UiItemKind::Submenu { children: None } => rows.push(CtxRow::Loading),
+                    _ => push_native_level(
+                        std::slice::from_ref(native),
+                        active_child_flyout,
+                        &mut rows,
+                    ),
+                }
+            }
+            return sanitize_separators(rows);
+        }
+        match find_native_submenu(&state.native, group_id) {
+            Some(Some(children)) => push_native_level(children, active_child_flyout, &mut rows),
+            Some(None) => rows.push(CtxRow::Loading),
+            None => {}
+        }
+        sanitize_separators(rows)
+    }
+
+    fn build_menu_ink(
+        &self,
+        rows: &[CtxRow],
+        menu_paths: &[PathBuf],
+        is_flyout: bool,
+    ) -> Vec<crate::ui::dg::menu::MenuRow> {
+        let mut ink = Vec::with_capacity(rows.len());
+        for row in rows {
+            use crate::ui::dg::menu::{MenuIcon, MenuRow, MenuRowKind};
+            let mut item = MenuRow {
+                kind: MenuRowKind::Item,
+                label: "".into(),
+                icon: None,
+                shortcut: None,
+                shortcut_editable: false,
+                shortcut_recording: false,
+                depth: 0,
+                disabled: false,
+                emphasized: false,
+                submenu: false,
+                expanded: false,
+            };
+            match row {
+                CtxRow::Separator => item.kind = MenuRowKind::Separator,
+                CtxRow::Loading => {
+                    item.kind = MenuRowKind::Loading;
+                    item.label = rust_i18n::t!("palette_searching").to_string().into();
+                }
+                CtxRow::Atlas { cmd } => {
+                    item.label = cmd.label_for(menu_paths).into();
+                    item.icon = cmd.icon().map(MenuIcon::Theme);
+                    let command_id = cmd.command_id();
+                    item.shortcut_editable = crate::input::commands::command_remappable(command_id);
+                    item.shortcut_recording =
+                        self.command_shortcut_capture.as_deref() == Some(command_id);
+                    item.shortcut = Some(if item.shortcut_recording {
+                        rust_i18n::t!("palette_shortcut_recording").into()
+                    } else if let Some(key) = self.command_shortcut_keystroke(command_id) {
+                        Kbd::format(&key).into()
+                    } else {
+                        rust_i18n::t!("palette_shortcut_none").into()
+                    });
+                }
+                CtxRow::Ext { title, .. } => {
+                    item.label = title.clone().into();
+                    item.icon = Some(MenuIcon::Theme(AtlasIcon::PuzzlePiece));
+                }
+                CtxRow::Native {
+                    id,
+                    title,
+                    icon,
+                    submenu,
+                    expanded,
+                    disabled,
+                    is_default,
+                    ..
+                } => {
+                    item.label = title.clone().into();
+                    item.icon = if *id == OPEN_WITH_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::Grid))
+                    } else if *id == VIEW_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::Eye))
+                    } else {
+                        #[cfg(windows)]
+                        if *id == NEW_GROUP {
+                            Some(MenuIcon::Theme(AtlasIcon::File))
+                        } else {
+                            icon.clone().map(MenuIcon::Image)
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            icon.clone().map(MenuIcon::Image)
+                        }
+                    };
+                    item.depth = 0;
+                    item.submenu = *submenu;
+                    item.expanded = *expanded;
+                    item.disabled = *disabled;
+                    item.emphasized = *is_default;
+                }
+                CtxRow::View {
+                    preset,
+                    active,
+                    depth,
+                } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("ctx_view"), preset.label())
+                    } else {
+                        preset.label()
+                    }
+                    .into();
+                    item.icon = Some(MenuIcon::Theme(preset.icon()));
+                    item.depth = 0;
+                    item.emphasized = *active;
+                    if *active {
+                        item.shortcut = Some("\u{2713}".into());
+                    }
+                }
+                CtxRow::DesktopApp { app, depth } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("open_with"), app.name)
+                    } else {
+                        app.name.clone()
+                    }
+                    .into();
+                    item.depth = 0;
+                    item.icon = Some(MenuIcon::Theme(AtlasIcon::Eye));
+                }
+                #[cfg(windows)]
+                CtxRow::ShellNewTemplate {
+                    label, ext, depth, ..
+                } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("ctx_new"), label)
+                    } else {
+                        label.clone()
+                    }
+                    .into();
+                    item.shortcut = Some(ext.clone().into());
+                    item.depth = 0;
+                    let ext_clean = ext.trim_start_matches('.');
+                    let dummy = std::path::PathBuf::from(format!("template.{ext_clean}"));
+                    item.icon = match self.row_icon_for_entry(
+                        &dummy,
+                        &atlas_model::file_entry::FileKind::File,
+                        Some(ext_clean),
+                    ) {
+                        crate::ui::file_icons::FileIcon::IconTexture(tex) => {
+                            Some(MenuIcon::Image(tex.for_size(16.0)))
+                        }
+                        crate::ui::file_icons::FileIcon::PreviewTexture(tex) => {
+                            Some(MenuIcon::Image(tex.clone()))
+                        }
+                        crate::ui::file_icons::FileIcon::Builtin { .. } => {
+                            Some(MenuIcon::Theme(AtlasIcon::File))
+                        }
+                    };
+                }
+            }
+            ink.push(item);
+        }
+        ink
+    }
+
+    /// Open (or switch) a cascading flyout submenu at `level` (`0` = child of root).
+    fn open_ctx_flyout(&mut self, level: usize, id: u32, anchor_y: f32, select_first: bool) {
+        let Some(menu) = self.ctx_menu.as_mut() else {
+            return;
+        };
+        if menu.flyouts.get(level).is_some_and(|f| f.id == id) {
+            menu.flyouts[level].anchor_y = anchor_y;
+            if select_first {
+                menu.flyouts[level].selected = Some(0);
+            }
+            return;
+        }
+        menu.flyouts.truncate(level);
+        menu.flyouts.push(FlyoutLevel {
+            id,
+            anchor_y,
+            selected: select_first.then_some(0),
+            scroll_top: 0.0,
+        });
+        let menu_id = menu.menu_id;
+        let stale = menu.stale;
+        #[cfg(windows)]
+        if !stale {
+            if let Some(handle) = &self.shell_menu {
+                if id == OPEN_WITH_GROUP {
+                    for item in menu.native.iter().filter(|item| {
+                        native_open_with(item)
+                            && submenu_children_missing(std::slice::from_ref(item), item.id)
+                    }) {
+                        handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
+                            id: menu_id,
+                            item_id: item.id,
+                        });
+                    }
+                } else if id != VIEW_GROUP
+                    && id != NEW_GROUP
+                    && submenu_children_missing(&menu.native, id)
+                {
+                    handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
+                        id: menu_id,
+                        item_id: id,
+                    });
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (menu_id, stale);
+    }
+
+    /// Render the context-menu overlay layer (scrim + anchored panel + cascading flyouts).
     pub(crate) fn render_ctx_menu_layer(
         &mut self,
         window: &mut Window,
@@ -1070,6 +1406,10 @@ impl App {
             } else if state.selected >= selectable_count {
                 state.selected = selectable_count - 1;
                 state.scroll_to_selected = true;
+            }
+            if !query.trim().is_empty() {
+                state.flyouts.clear();
+                state.active_level = 0;
             }
         }
         let state = self.ctx_menu.as_ref();
@@ -1117,105 +1457,18 @@ impl App {
         let menu_paths = self
             .ctx_menu
             .as_ref()
-            .map(|m| m.paths.as_slice())
-            .unwrap_or(&[]);
-        let mut ink = Vec::with_capacity(rows.len());
-        for row in &rows {
-            use crate::ui::dg::menu::{MenuIcon, MenuRow, MenuRowKind};
-            let mut item = MenuRow {
-                kind: MenuRowKind::Item,
-                label: "".into(),
-                icon: None,
-                shortcut: None,
-                shortcut_editable: false,
-                shortcut_recording: false,
-                depth: 0,
-                disabled: false,
-                emphasized: false,
-                submenu: false,
-                expanded: false,
-            };
-            match row {
-                CtxRow::Separator => item.kind = MenuRowKind::Separator,
-                CtxRow::Loading => {
-                    item.kind = MenuRowKind::Loading;
-                    item.label = rust_i18n::t!("palette_searching").to_string().into();
-                }
-                CtxRow::Atlas { cmd } => {
-                    item.label = cmd.label_for(menu_paths).into();
-                    item.icon = cmd.icon().map(MenuIcon::Theme);
-                    let command_id = cmd.command_id();
-                    item.shortcut_editable = crate::input::commands::command_remappable(command_id);
-                    item.shortcut_recording =
-                        self.command_shortcut_capture.as_deref() == Some(command_id);
-                    item.shortcut = Some(if item.shortcut_recording {
-                        rust_i18n::t!("palette_shortcut_recording").into()
-                    } else if let Some(key) = self.command_shortcut_keystroke(command_id) {
-                        Kbd::format(&key).into()
-                    } else {
-                        rust_i18n::t!("palette_shortcut_none").into()
-                    });
-                }
-                CtxRow::Ext { title, .. } => {
-                    item.label = title.clone().into();
-                    item.icon = Some(MenuIcon::Theme(AtlasIcon::PuzzlePiece));
-                }
-                CtxRow::Native {
-                    id,
-                    title,
-                    icon,
-                    depth,
-                    submenu,
-                    expanded,
-                    disabled,
-                    is_default,
-                    ..
-                } => {
-                    item.label = title.clone().into();
-                    item.icon = if *id == OPEN_WITH_GROUP {
-                        Some(MenuIcon::Theme(AtlasIcon::Grid))
-                    } else if *id == VIEW_GROUP {
-                        Some(MenuIcon::Theme(AtlasIcon::Eye))
-                    } else {
-                        icon.clone().map(MenuIcon::Image)
-                    };
-                    item.depth = *depth;
-                    item.submenu = *submenu;
-                    item.expanded = *expanded;
-                    item.disabled = *disabled;
-                    item.emphasized = *is_default;
-                }
-                CtxRow::View {
-                    preset,
-                    active,
-                    depth,
-                } => {
-                    item.label = if *depth == 0 {
-                        format!("{} {}", rust_i18n::t!("ctx_view"), preset.label())
-                    } else {
-                        preset.label()
-                    }
-                    .into();
-                    item.icon = Some(MenuIcon::Theme(preset.icon()));
-                    item.depth = *depth;
-                    item.emphasized = *active;
-                    if *active {
-                        item.shortcut = Some("\u{2713}".into());
-                    }
-                }
-                CtxRow::DesktopApp { app, depth } => {
-                    item.label = if *depth == 0 {
-                        format!("{} {}", rust_i18n::t!("open_with"), app.name)
-                    } else {
-                        app.name.clone()
-                    }
-                    .into();
-                    item.depth = *depth;
-                    item.icon = Some(MenuIcon::Theme(AtlasIcon::Eye));
-                }
+            .map(|m| m.paths.clone())
+            .unwrap_or_default();
+        let ink = self.build_menu_ink(&rows, &menu_paths, false);
+        let root_row_tops: Arc<Vec<f32>> = Arc::new({
+            let mut acc = 4.0 * zoom;
+            let mut tops = Vec::with_capacity(ink.len());
+            for row in &ink {
+                tops.push(acc);
+                acc += row.height(zoom);
             }
-            ink.push(item);
-        }
+            tops
+        });
         // The list now has a single layout child. Keyboard visibility uses pixel slots.
         if self
             .ctx_menu
@@ -1223,8 +1476,7 @@ impl App {
             .is_some_and(|state| state.scroll_to_selected)
         {
             if let Some(index) = selected_child_idx {
-                let row_top =
-                    4.0 * zoom + ink.iter().take(index).map(|r| r.height(zoom)).sum::<f32>();
+                let row_top = root_row_tops.get(index).copied().unwrap_or(0.0);
                 let row_bottom = row_top + ink[index].height(zoom);
                 let scroll_top = self.ctx_menu.as_ref().map_or(0.0, |menu| menu.scroll_top);
                 let viewport = (list_h - zoom).max(1.0);
@@ -1242,7 +1494,9 @@ impl App {
         let menu_id = self.ctx_menu.as_ref().map_or(0, |state| state.menu_id);
         let snapshot = Rc::new(rows);
         let hover_rows = snapshot.clone();
+        let hover_tops = root_row_tops.clone();
         let hover_view = view.clone();
+        let is_search_mode = !query.trim().is_empty();
         let on_hover = Rc::new(
             move |index: usize, _window: &mut Window, cx: &mut gpui::App| {
                 let ordinal = hover_rows
@@ -1250,7 +1504,16 @@ impl App {
                     .take(index)
                     .filter(|row| row.selectable())
                     .count();
+                let hovered_submenu = hover_rows.get(index).and_then(|row| match row {
+                    CtxRow::Native {
+                        id, submenu: true, ..
+                    } => Some(*id),
+                    _ => None,
+                });
+                let row_top_rel = hover_tops.get(index).copied().unwrap_or(0.0);
                 hover_view.update(cx, |this, cx| {
+                    let mut changed = false;
+                    let scroll_top = this.ctx_menu.as_ref().map_or(0.0, |m| m.scroll_top);
                     if let Some(state) = this
                         .ctx_menu
                         .as_mut()
@@ -1258,13 +1521,41 @@ impl App {
                     {
                         if state.selected != ordinal {
                             state.selected = ordinal;
-                            cx.notify();
+                            changed = true;
                         }
+                        if state.active_level != 0 {
+                            state.active_level = 0;
+                            changed = true;
+                        }
+                    } else {
+                        return;
+                    }
+                    if !is_search_mode {
+                        if let Some(sub_id) = hovered_submenu {
+                            let anchor_y = top + input_h + row_top_rel - scroll_top;
+                            let was_open = this
+                                .ctx_menu
+                                .as_ref()
+                                .is_some_and(|m| m.flyouts.first().is_some_and(|f| f.id == sub_id));
+                            this.open_ctx_flyout(0, sub_id, anchor_y, false);
+                            if !was_open {
+                                changed = true;
+                            }
+                        } else if let Some(state) = this.ctx_menu.as_mut() {
+                            if !state.flyouts.is_empty() {
+                                state.flyouts.clear();
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        cx.notify();
                     }
                 });
             },
         );
         let activate_view = view.clone();
+        let activate_tops = root_row_tops.clone();
         let edit_rows = snapshot.clone();
         let edit_view = view.clone();
         let on_edit_shortcut = Rc::new(
@@ -1287,6 +1578,7 @@ impl App {
         );
         let on_activate = Rc::new(
             move |index: usize, window: &mut Window, cx: &mut gpui::App| {
+                let row_top_rel = activate_tops.get(index).copied().unwrap_or(0.0);
                 activate_view.update(cx, |this, cx| {
                     if this
                         .ctx_menu
@@ -1294,22 +1586,25 @@ impl App {
                         .is_some_and(|state| state.menu_id == menu_id)
                     {
                         if let Some(row) = snapshot.get(index) {
-                            this.activate_ctx_row(row, window, cx);
+                            let scroll_top = this.ctx_menu.as_ref().map_or(0.0, |m| m.scroll_top);
+                            let anchor_y = top + input_h + row_top_rel - scroll_top;
+                            this.activate_ctx_row_at(row, 0, anchor_y, window, cx);
                         }
                     }
                 });
             },
         );
+        let menu_colors = crate::ui::dg::menu::MenuColors {
+            foreground: fg,
+            muted,
+            border,
+            accent,
+            accent_foreground: accent_fg,
+        };
         let canvas = crate::ui::dg::menu::MenuCanvas::new(
             ink,
             selected_child_idx,
-            crate::ui::dg::menu::MenuColors {
-                foreground: fg,
-                muted,
-                border,
-                accent,
-                accent_foreground: accent_fg,
-            },
+            menu_colors,
             reveal_ms,
             on_hover,
             on_activate,
@@ -1342,6 +1637,8 @@ impl App {
             window.request_animation_frame();
         }
         let focus = menu.focus.clone();
+        let flyouts_snapshot = menu.flyouts.clone();
+        let panel_radius = if bg.alpha < 1.0 { 10.0 * zoom } else { radius };
         let panel = crate::ui::dg::menu_panel::MenuPanel {
             app: view.downgrade(),
             menu_id,
@@ -1357,11 +1654,216 @@ impl App {
                 muted,
                 border,
                 accent,
-                radius: if bg.alpha < 1.0 { 10.0 * zoom } else { radius },
+                radius: panel_radius,
             },
             rows: crate::ui::dg::menu_panel::MenuPanel::rows(canvas),
         };
-        // Only generic GPUI boxes remain: anchoring/focus and the fullscreen scrim.
+
+        // Build cascading side flyout panels (level 0 = child of root, level 1 = nested, ...).
+        let mut flyout_elements: Vec<AnyElement> = Vec::new();
+        if !is_search_mode {
+            let mut parent_left = left;
+            let mut parent_right = left + width;
+            let gap = 4.0 * zoom;
+            for (level_idx, flyout) in flyouts_snapshot.iter().enumerate() {
+                let next_child_id = flyouts_snapshot.get(level_idx + 1).map(|f| f.id);
+                let sub_rows = self.ctx_submenu_rows(flyout.id, next_child_id);
+                if sub_rows.is_empty() {
+                    continue;
+                }
+                let sub_ink = self.build_menu_ink(&sub_rows, &menu_paths, true);
+                let sub_content_h =
+                    (sub_rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
+                let sub_w = (264.0 * zoom).min((ww - 16.0).max(120.0));
+                let sub_max_h = MAX_H.min((wh - 24.0).max(160.0));
+                let sub_h = (sub_content_h + 2.0 * zoom).min(sub_max_h);
+                let sub_left = if parent_right + gap + sub_w <= ww - 6.0 {
+                    parent_right + gap
+                } else {
+                    (parent_left - sub_w - gap).max(6.0)
+                };
+                let sub_top = (flyout.anchor_y - 4.0 * zoom)
+                    .min((wh - sub_h - 6.0).max(6.0))
+                    .max(6.0);
+                let sub_max_scroll = (sub_content_h - (sub_h - 2.0 * zoom)).max(0.0);
+                let sub_scroll = flyout.scroll_top.clamp_lenient(0.0, sub_max_scroll);
+
+                let sub_row_tops: Arc<Vec<f32>> = Arc::new({
+                    let mut acc = 4.0 * zoom;
+                    let mut tops = Vec::with_capacity(sub_ink.len());
+                    for row in &sub_ink {
+                        tops.push(acc);
+                        acc += row.height(zoom);
+                    }
+                    tops
+                });
+                let sub_selected_idx = flyout.selected.and_then(|ord| {
+                    sub_rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.selectable())
+                        .nth(ord)
+                        .map(|(i, _)| i)
+                });
+                let sub_snapshot = Rc::new(sub_rows);
+                let sub_hover_rows = sub_snapshot.clone();
+                let sub_hover_tops = sub_row_tops.clone();
+                let sub_hover_view = view.clone();
+                let sub_on_hover = Rc::new(
+                    move |index: usize, _window: &mut Window, cx: &mut gpui::App| {
+                        let ordinal = sub_hover_rows
+                            .iter()
+                            .take(index)
+                            .filter(|r| r.selectable())
+                            .count();
+                        let nested_sub = sub_hover_rows.get(index).and_then(|r| match r {
+                            CtxRow::Native {
+                                id, submenu: true, ..
+                            } => Some(*id),
+                            _ => None,
+                        });
+                        let row_top_rel = sub_hover_tops.get(index).copied().unwrap_or(0.0);
+                        sub_hover_view.update(cx, |this, cx| {
+                            let mut changed = false;
+                            let cur_scroll = this
+                                .ctx_menu
+                                .as_ref()
+                                .and_then(|m| m.flyouts.get(level_idx))
+                                .map_or(0.0, |f| f.scroll_top);
+                            if let Some(m) = this
+                                .ctx_menu
+                                .as_mut()
+                                .filter(|m| m.menu_id == menu_id)
+                            {
+                                if let Some(f) = m.flyouts.get_mut(level_idx) {
+                                    if f.selected != Some(ordinal) {
+                                        f.selected = Some(ordinal);
+                                        changed = true;
+                                    }
+                                } else {
+                                    return;
+                                }
+                                if m.active_level != level_idx + 1 {
+                                    m.active_level = level_idx + 1;
+                                    changed = true;
+                                }
+                            } else {
+                                return;
+                            }
+                            if let Some(nested_id) = nested_sub {
+                                let child_anchor_y = sub_top + row_top_rel - cur_scroll;
+                                let was_open = this.ctx_menu.as_ref().is_some_and(|m| {
+                                    m.flyouts
+                                        .get(level_idx + 1)
+                                        .is_some_and(|f| f.id == nested_id)
+                                });
+                                this.open_ctx_flyout(level_idx + 1, nested_id, child_anchor_y, false);
+                                if !was_open {
+                                    changed = true;
+                                }
+                            } else if let Some(m) = this.ctx_menu.as_mut() {
+                                if m.flyouts.len() > level_idx + 1 {
+                                    m.flyouts.truncate(level_idx + 1);
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                        });
+                    },
+                );
+                let sub_act_view = view.clone();
+                let sub_act_tops = sub_row_tops.clone();
+                let sub_on_activate = Rc::new(
+                    move |index: usize, window: &mut Window, cx: &mut gpui::App| {
+                        let row_top_rel = sub_act_tops.get(index).copied().unwrap_or(0.0);
+                        sub_act_view.update(cx, |this, cx| {
+                            if this
+                                .ctx_menu
+                                .as_ref()
+                                .is_some_and(|m| m.menu_id == menu_id)
+                            {
+                                if let Some(row) = sub_snapshot.get(index) {
+                                    let cur_scroll = this
+                                        .ctx_menu
+                                        .as_ref()
+                                        .and_then(|m| m.flyouts.get(level_idx))
+                                        .map_or(0.0, |f| f.scroll_top);
+                                    let child_anchor_y = sub_top + row_top_rel - cur_scroll;
+                                    this.activate_ctx_row_at(
+                                        row,
+                                        level_idx + 1,
+                                        child_anchor_y,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        });
+                    },
+                );
+                let sub_noop_edit =
+                    Rc::new(|_index: usize, _window: &mut Window, _cx: &mut gpui::App| {});
+                let sub_canvas = crate::ui::dg::menu::MenuCanvas::new(
+                    sub_ink,
+                    sub_selected_idx,
+                    menu_colors,
+                    f32::MAX,
+                    sub_on_hover,
+                    sub_on_activate,
+                    sub_noop_edit,
+                )
+                .with_id(format!("ctx-menu-flyout-canvas-{level_idx}"));
+
+                let wheel_view = view.clone();
+                let flyout_el = div()
+                    .id(gpui::SharedString::from(format!(
+                        "ctx-menu-flyout-{level_idx}"
+                    )))
+                    .absolute()
+                    .left(px(sub_left))
+                    .top(px(sub_top))
+                    .w(px(sub_w))
+                    .h(px(sub_h))
+                    .rounded(px(panel_radius))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(move |ev: &ScrollWheelEvent, _w, cx| {
+                        cx.stop_propagation();
+                        let dy = f32::from(ev.delta.pixel_delta(px(28.0)).y);
+                        wheel_view.update(cx, |this, cx| {
+                            if let Some(f) = this
+                                .ctx_menu
+                                .as_mut()
+                                .filter(|m| m.menu_id == menu_id)
+                                .and_then(|m| m.flyouts.get_mut(level_idx))
+                            {
+                                f.scroll_top = (f.scroll_top - dy).clamp_lenient(0.0, sub_max_scroll);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(sub_content_h))
+                            .mt(px(-sub_scroll))
+                            .child(sub_canvas),
+                    )
+                    .into_any_element();
+                flyout_elements.push(flyout_el);
+                parent_left = sub_left;
+                parent_right = sub_left + sub_w;
+            }
+        }
+
+        // Only generic GPUI boxes remain: anchoring/focus, cascading flyouts, and the scrim.
         // All visible components, search editing and scrolling belong to DG.
         let v = view.clone();
         gpui::deferred(
@@ -1395,7 +1897,8 @@ impl App {
                                 * (1.0 - crate::ui::motion::menu_row_progress(reveal_ms, 0))),
                         ))
                         .child(panel),
-                ),
+                )
+                .children(flyout_elements),
         )
         .priority(2)
         .into_any_element()
@@ -1464,6 +1967,8 @@ impl App {
                 menu.scroll_to_selected = true;
                 menu.scroll_top = 0.0;
                 menu.scroll_motion = RetainedSpring::new(0.0, Instant::now());
+                menu.flyouts.clear();
+                menu.active_level = 0;
             }
             return true;
         }
@@ -1472,7 +1977,21 @@ impl App {
             .as_ref()
             .map(|menu| menu.input.text.clone())
             .unwrap_or_default();
-        let rows = self.ctx_menu_rows(&query, &query);
+        let active_level = self
+            .ctx_menu
+            .as_ref()
+            .map_or(0, |m| m.active_level.min(m.flyouts.len()));
+        let rows = if active_level == 0 {
+            self.ctx_menu_rows(&query, &query)
+        } else {
+            let group_id = self.ctx_menu.as_ref().unwrap().flyouts[active_level - 1].id;
+            let next_child = self
+                .ctx_menu
+                .as_ref()
+                .and_then(|m| m.flyouts.get(active_level))
+                .map(|f| f.id);
+            self.ctx_submenu_rows(group_id, next_child)
+        };
         let selectable: Vec<usize> = rows
             .iter()
             .enumerate()
@@ -1483,14 +2002,28 @@ impl App {
 
         match ev.keystroke.key.as_str() {
             "escape" => {
-                self.close_ctx_menu(cx);
+                if active_level > 0 {
+                    if let Some(m) = self.ctx_menu.as_mut() {
+                        m.flyouts.truncate(active_level - 1);
+                        m.active_level = active_level - 1;
+                    }
+                } else {
+                    self.close_ctx_menu(cx);
+                }
                 true
             }
             "down" => {
                 if let Some(m) = self.ctx_menu.as_mut() {
                     if count > 0 {
-                        m.selected = (m.selected + 1) % count;
-                        m.scroll_to_selected = true;
+                        if active_level == 0 {
+                            m.selected = (m.selected + 1) % count;
+                            m.scroll_to_selected = true;
+                            m.flyouts.clear();
+                        } else if let Some(f) = m.flyouts.get_mut(active_level - 1) {
+                            let next = f.selected.map_or(0, |cur| (cur + 1) % count);
+                            f.selected = Some(next);
+                            m.flyouts.truncate(active_level);
+                        }
                     }
                 }
                 true
@@ -1498,92 +2031,99 @@ impl App {
             "up" => {
                 if let Some(m) = self.ctx_menu.as_mut() {
                     if count > 0 {
-                        m.selected = (m.selected + count - 1) % count;
-                        m.scroll_to_selected = true;
+                        if active_level == 0 {
+                            m.selected = (m.selected + count - 1) % count;
+                            m.scroll_to_selected = true;
+                            m.flyouts.clear();
+                        } else if let Some(f) = m.flyouts.get_mut(active_level - 1) {
+                            let next = f.selected.map_or(count - 1, |cur| (cur + count - 1) % count);
+                            f.selected = Some(next);
+                            m.flyouts.truncate(active_level);
+                        }
                     }
                 }
                 true
             }
             "right" => {
-                self.ctx_expand_selected(&rows, &selectable, true);
+                let selected_ord = self.ctx_menu.as_ref().map_or(0, |m| {
+                    if active_level == 0 {
+                        m.selected
+                    } else {
+                        m.flyouts
+                            .get(active_level - 1)
+                            .and_then(|f| f.selected)
+                            .unwrap_or(0)
+                    }
+                });
+                if let Some(&row_i) = selectable.get(selected_ord) {
+                    if let Some(CtxRow::Native {
+                        id, submenu: true, ..
+                    }) = rows.get(row_i)
+                    {
+                        let anchor_y = self.ctx_menu.as_ref().map_or(80.0, |m| {
+                            if active_level == 0 {
+                                f32::from(m.anchor.y) + 44.0
+                            } else {
+                                m.flyouts
+                                    .get(active_level - 1)
+                                    .map_or(80.0, |f| f.anchor_y)
+                            }
+                        });
+                        self.open_ctx_flyout(active_level, *id, anchor_y, true);
+                        if let Some(m) = self.ctx_menu.as_mut() {
+                            m.active_level = active_level + 1;
+                        }
+                    }
+                }
                 true
             }
             "left" => {
-                self.ctx_expand_selected(&rows, &selectable, false);
+                if active_level > 0 {
+                    if let Some(m) = self.ctx_menu.as_mut() {
+                        m.flyouts.truncate(active_level - 1);
+                        m.active_level = active_level - 1;
+                    }
+                }
                 true
             }
             "enter" => {
-                self.ctx_activate_selected(&rows, &selectable, window, cx);
+                let selected_ord = self.ctx_menu.as_ref().map_or(0, |m| {
+                    if active_level == 0 {
+                        m.selected
+                    } else {
+                        m.flyouts
+                            .get(active_level - 1)
+                            .and_then(|f| f.selected)
+                            .unwrap_or(0)
+                    }
+                });
+                if let Some(&row_i) = selectable.get(selected_ord) {
+                    let row = rows[row_i].clone();
+                    let anchor_y = self.ctx_menu.as_ref().map_or(80.0, |m| {
+                        if active_level == 0 {
+                            f32::from(m.anchor.y) + 44.0
+                        } else {
+                            m.flyouts
+                                .get(active_level - 1)
+                                .map_or(80.0, |f| f.anchor_y)
+                        }
+                    });
+                    self.activate_ctx_row_at(&row, active_level, anchor_y, window, cx);
+                }
                 true
             }
             _ => false,
         }
     }
 
-    fn ctx_expand_selected(&mut self, rows: &[CtxRow], selectable: &[usize], expand: bool) {
-        let local_group = self
-            .ctx_menu
-            .as_ref()
-            .and_then(|m| selectable.get(m.selected))
-            .and_then(|&index| rows.get(index))
-            .is_some_and(|row| {
-                matches!(
-                    row,
-                    CtxRow::Native {
-                        id: OPEN_WITH_GROUP,
-                        ..
-                    }
-                )
-            });
-        if local_group {
-            self.set_open_with_expanded(expand);
-            return;
-        }
-        let Some(m) = self.ctx_menu.as_mut() else {
-            return;
-        };
-        let Some(&row_i) = selectable.get(m.selected) else {
-            return;
-        };
-        if let CtxRow::Native { id, submenu, .. } = &rows[row_i] {
-            if *submenu {
-                if expand {
-                    m.expanded.insert(*id);
-                    // Lazy children: ask the worker if not loaded.
-                    let need = !m.stale && submenu_children_missing(&m.native, *id);
-                    #[cfg(windows)]
-                    if need {
-                        if let Some(handle) = &self.shell_menu {
-                            handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
-                                id: m.menu_id,
-                                item_id: *id,
-                            });
-                        }
-                    }
-                    #[cfg(not(windows))]
-                    let _ = need;
-                } else {
-                    m.expanded.remove(id);
-                }
-            }
-        }
-    }
-
-    fn ctx_activate_selected(
+    fn activate_ctx_row_at(
         &mut self,
-        rows: &[CtxRow],
-        selectable: &[usize],
+        row: &CtxRow,
+        level: usize,
+        anchor_y: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.ctx_menu.as_ref().map(|m| m.selected).unwrap_or(0);
-        let Some(&row_i) = selectable.get(selected) else {
-            return;
-        };
-        self.activate_ctx_row(&rows[row_i], window, cx);
-    }
-
-    fn activate_ctx_row(&mut self, row: &CtxRow, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_command_shortcut_capture();
         match row {
             CtxRow::Atlas { cmd } => self.run_ctx_atlas(*cmd, window, cx),
@@ -1592,15 +2132,65 @@ impl App {
                 let cmd_id = cmd_id.clone();
                 self.run_ctx_ext(&ext_id, &cmd_id, cx);
             }
-            CtxRow::Native { id, submenu, .. } => {
-                self.activate_ctx_native(*id, *submenu, window, cx)
+            CtxRow::Native {
+                id, submenu: true, ..
+            } => {
+                self.open_ctx_flyout(level, *id, anchor_y, true);
+                if let Some(m) = self.ctx_menu.as_mut() {
+                    m.active_level = level + 1;
+                }
+                cx.notify();
             }
+            CtxRow::Native {
+                id, submenu: false, ..
+            } => self.activate_ctx_native(*id, false, window, cx),
             CtxRow::DesktopApp { app, .. } => {
                 let app = app.clone();
                 self.run_ctx_desktop_app(&app, cx);
             }
             CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
+            #[cfg(windows)]
+            CtxRow::ShellNewTemplate { index, .. } => self.run_ctx_shell_new(*index, cx),
             _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    fn run_ctx_shell_new(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(template) = self
+            .ctx_menu
+            .as_ref()
+            .and_then(|m| m.shell_new_templates.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let target_dir = self
+            .ctx_menu
+            .as_ref()
+            .and_then(|m| m.paths.first().cloned())
+            .or_else(|| {
+                self.state
+                    .active_tab_data()
+                    .and_then(|t| t.location.fs_dir().map(PathBuf::from))
+            });
+        self.close_ctx_menu(cx);
+        let Some(dir) = target_dir else {
+            return;
+        };
+        let tile = self.state.focused_tile;
+        match atlas_win_space::shell_new::create_from_template(&dir, &template) {
+            Ok(created) => {
+                self.pending_select = Some((tile, created.clone()));
+                self.pending_rename = Some((tile, created.clone(), true));
+                let affected = self.affected_tabs_for_path(&created);
+                self.refresh_tabs(affected);
+                cx.notify();
+            }
+            Err(err) => {
+                self.toast_error(format!("Failed to create {}: {err}", template.label));
+                cx.notify();
+            }
         }
     }
 
@@ -1992,9 +2582,13 @@ impl App {
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
+            flyouts: Vec::new(),
+            active_level: 0,
             background: true,
             ext_cmds: vec![],
             desktop_apps: Vec::new(),
+            #[cfg(windows)]
+            shell_new_templates: atlas_win_space::shell_new::cached_templates(),
         });
         self.notify_all_panes(cx);
         cx.notify();
@@ -2144,12 +2738,7 @@ fn sanitize_separators(rows: Vec<CtxRow>) -> Vec<CtxRow> {
 fn ctx_row_height(row: &CtxRow) -> f32 {
     match row {
         CtxRow::Separator => 9.0,
-        CtxRow::Loading
-        | CtxRow::Atlas { .. }
-        | CtxRow::Ext { .. }
-        | CtxRow::Native { .. }
-        | CtxRow::DesktopApp { .. }
-        | CtxRow::View { .. } => 30.0,
+        _ => 30.0,
     }
 }
 
@@ -2303,11 +2892,28 @@ fn rank_titles(query: &str, titles: &[String]) -> Vec<usize> {
     scorer.rank(query, titles.iter().map(|s| s.as_str()))
 }
 
-/// Append the native tree (depth-aware, expansion-aware) as logical rows.
-fn push_native_tree(
+/// True when a native shell item is Explorer's built-in "New" submenu (replaced by
+/// Atlas's own `NEW_GROUP` flyout carrying Folder, Empty file, and ShellNew templates).
+#[cfg(windows)]
+fn native_new_submenu(item: &UiNativeItem) -> bool {
+    if !matches!(item.kind, UiItemKind::Submenu { .. }) {
+        return false;
+    }
+    if item
+        .verb
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("new"))
+    {
+        return true;
+    }
+    let label = item.title.replace('&', "").trim().to_lowercase();
+    matches!(label.as_str(), "new" | "nuevo" | "neu" | "nouveau" | "nuovo" | "novo")
+}
+
+/// Append one level of native items as compact rows (submenus open as side flyouts).
+fn push_native_level(
     items: &[UiNativeItem],
-    depth: u8,
-    expanded: &HashSet<u32>,
+    active_flyout: Option<u32>,
     out: &mut Vec<CtxRow>,
 ) {
     for it in items {
@@ -2317,32 +2923,63 @@ fn push_native_tree(
                 id: it.id,
                 title: it.title.clone(),
                 icon: it.icon.clone(),
-                depth,
+                depth: 0,
                 submenu: false,
                 expanded: false,
                 disabled: it.disabled,
                 is_default: it.is_default,
             }),
-            UiItemKind::Submenu { children } => {
-                let is_exp = expanded.contains(&it.id);
-                out.push(CtxRow::Native {
-                    id: it.id,
-                    title: it.title.clone(),
-                    icon: it.icon.clone(),
-                    depth,
-                    submenu: true,
-                    expanded: is_exp,
-                    disabled: it.disabled,
-                    is_default: it.is_default,
-                });
-                if is_exp {
-                    if let Some(ch) = children {
-                        push_native_tree(ch, depth + 1, expanded, out);
-                    }
+            UiItemKind::Submenu { .. } => out.push(CtxRow::Native {
+                id: it.id,
+                title: it.title.clone(),
+                icon: it.icon.clone(),
+                depth: 0,
+                submenu: true,
+                expanded: active_flyout == Some(it.id),
+                disabled: it.disabled,
+                is_default: it.is_default,
+            }),
+        }
+    }
+}
+
+/// Find a native submenu by `id`, returning `Some(children.as_deref())` if found.
+fn find_native_submenu<'a>(
+    items: &'a [UiNativeItem],
+    id: u32,
+) -> Option<Option<&'a [UiNativeItem]>> {
+    for it in items {
+        if let UiItemKind::Submenu { children } = &it.kind {
+            if it.id == id {
+                return Some(children.as_deref());
+            }
+            if let Some(ch) = children {
+                if let Some(found) = find_native_submenu(ch, id) {
+                    return Some(found);
                 }
             }
         }
     }
+    None
+}
+
+/// Look up a native submenu's title by `id` (used to preserve open flyouts when
+/// stale cached IDs are replaced by the live shell menu).
+#[cfg(windows)]
+fn submenu_title_by_id(items: &[UiNativeItem], id: u32) -> Option<String> {
+    for it in items {
+        if let UiItemKind::Submenu { children } = &it.kind {
+            if it.id == id {
+                return Some(it.title.clone());
+            }
+            if let Some(ch) = children {
+                if let Some(found) = submenu_title_by_id(ch, id) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Collect leaf candidates for search mode, prefixing nested titles ("A › B").
@@ -2398,16 +3035,6 @@ fn submenu_children_missing(items: &[UiNativeItem], id: u32) -> bool {
         }
     }
     false
-}
-
-/// Titles of the top-level submenus whose ids are in `expanded`.
-#[cfg(windows)]
-fn expanded_titles(items: &[UiNativeItem], expanded: &HashSet<u32>, out: &mut Vec<String>) {
-    for it in items {
-        if matches!(it.kind, UiItemKind::Submenu { .. }) && expanded.contains(&it.id) {
-            out.push(it.title.clone());
-        }
-    }
 }
 
 /// Id of the top-level submenu called `title`.

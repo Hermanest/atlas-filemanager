@@ -304,9 +304,12 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
         }
     }
     state.cloud.network_shares.hash(&mut hasher);
+    app.discovered_hosts.hash(&mut hasher);
+    app.network_scanning.hash(&mut hasher);
+    app.network_scanned_once.hash(&mut hasher);
 
     // Cloud is extension-driven rather than AppState-driven, but its presence
-    // changes whether the Network section is emitted.
+    // changes what rows are emitted inside the Network section.
     app.ext_registry
         .has_sidebar_section("cloud")
         .hash(&mut hasher);
@@ -1631,11 +1634,6 @@ impl Render for SidebarPanel {
             {
                 continue;
             }
-            if section.kind == SectionKind::Cloud
-                && !app.read(cx).ext_registry.has_sidebar_section("cloud")
-            {
-                continue;
-            }
             col = col.child(section_header(
                 idx,
                 section_count,
@@ -2469,11 +2467,6 @@ fn render_collapsed_sections(
         .collect();
     let mut drew_section = false;
     for section in sections {
-        if section.kind == SectionKind::Cloud
-            && !app.read(cx).ext_registry.has_sidebar_section("cloud")
-        {
-            continue;
-        }
         let before = drew_section;
         let mut section_has_items = false;
         match section.kind {
@@ -3654,24 +3647,27 @@ fn render_section_body(
         SectionKind::Cloud => {
             #[cfg(feature = "provider-host")]
             {
+                let has_cloud_ext = app.read(cx).ext_registry.has_sidebar_section("cloud");
                 let current = app
                     .read(cx)
                     .state
                     .active_tab_data()
                     .and_then(|tab| tab.location.fs_dir().map(std::path::Path::to_path_buf));
-                for (label, path) in native_cloud_folders() {
-                    let active = current.as_deref().is_some_and(|c| c == path.as_path());
-                    let shell_tex = sidebar_shell_tex(app, &path, windows_theme, cx);
-                    col = col.child(nav_row(
-                        SharedString::from(format!("native-cloud-{}", path.display())),
-                        label,
-                        "cloud",
-                        path,
-                        shell_tex,
-                        app,
-                        style,
-                        active,
-                    ));
+                if has_cloud_ext {
+                    for (label, path) in native_cloud_folders() {
+                        let active = current.as_deref().is_some_and(|c| c == path.as_path());
+                        let shell_tex = sidebar_shell_tex(app, &path, windows_theme, cx);
+                        col = col.child(nav_row(
+                            SharedString::from(format!("native-cloud-{}", path.display())),
+                            label,
+                            "cloud",
+                            path,
+                            shell_tex,
+                            app,
+                            style,
+                            active,
+                        ));
+                    }
                 }
                 let shares = app.read(cx).state.cloud.network_shares.clone();
                 for share in shares {
@@ -3680,12 +3676,34 @@ fn render_section_body(
                         .is_some_and(|c| c == std::path::Path::new(&share.path));
                     col = col.child(network_share_row(share, app, style, active));
                 }
-                let remotes: Vec<atlas_model::cloud_model::CloudRemote> =
-                    app.read(cx).state.cloud.remotes.clone();
-                for remote in remotes {
-                    col = col.child(cloud_remote_row(remote, app, style));
+                if has_cloud_ext {
+                    let remotes: Vec<atlas_model::cloud_model::CloudRemote> =
+                        app.read(cx).state.cloud.remotes.clone();
+                    for remote in remotes {
+                        col = col.child(cloud_remote_row(remote, app, style));
+                    }
                 }
-                col = col.child(add_cloud_row(app, hover, muted, fg));
+                let (discovered, scanning, scanned_once) = {
+                    let r = app.read(cx);
+                    (
+                        r.discovered_hosts.clone(),
+                        r.network_scanning,
+                        r.network_scanned_once,
+                    )
+                };
+                for host in discovered {
+                    col = col.child(discovered_host_row(host, app, style));
+                }
+                if scanned_once && !scanning && app.read(cx).discovered_hosts.is_empty() {
+                    col = col.child(empty_row(
+                        rust_i18n::t!("sidebar_network_no_devices").to_string(),
+                        muted,
+                    ));
+                }
+                col = col.child(scan_network_row(app, scanning, hover, muted, fg));
+                if has_cloud_ext {
+                    col = col.child(add_cloud_row(app, hover, muted, fg));
+                }
             }
             #[cfg(not(feature = "provider-host"))]
             {
@@ -5151,6 +5169,118 @@ fn scan_native_cloud_folders() -> Vec<(String, PathBuf)> {
     }
 
     out
+}
+
+/// One LAN machine discovered via WS-Discovery, mDNS/DNS-SD, or Avahi.
+/// Clicking opens the connect dialog pre-filled with this host and protocol.
+#[cfg(feature = "provider-host")]
+fn discovered_host_row(
+    host: atlas_model::network_share::DiscoveredHost,
+    app: &Entity<AtlasApp>,
+    style: SidebarStyle,
+) -> impl IntoElement {
+    let SidebarStyle {
+        hover,
+        fg,
+        muted,
+        windows_theme,
+        ..
+    } = style;
+    let open_app = app.clone();
+    let click_host = host.clone();
+    let badge = host.services.join(" · ");
+    let id = SharedString::from(format!("net-host-{}-{}", host.host, host.name));
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(crate::ui::rem_px(if windows_theme { 28.0 } else { 24.0 }))
+        .block_mouse_except_scroll()
+        .px_2()
+        .gap(crate::ui::rem_px(if windows_theme { 10.0 } else { 8.0 }))
+        .items_center()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_color(fg)
+        .hover(|h| h.bg(hover))
+        .child(
+            div().flex_1().min_w_0().child(
+                RowInk::new(
+                    host.name.clone(),
+                    RowIcon::Theme(AtlasIcon::Monitor, fg),
+                    fg,
+                    windows_theme,
+                )
+                .into_element(),
+            ),
+        )
+        .when(!badge.is_empty(), |row| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(crate::ui::rem_px(10.0))
+                    .text_color(muted)
+                    .child(badge),
+            )
+        })
+        .on_click(move |_ev, _window, cx| {
+            let host = click_host.clone();
+            open_app.update(cx, |this, cx| {
+                this.open_discovered_host(host);
+                cx.notify();
+            });
+        })
+}
+
+/// Trigger a LAN discovery scan (WS-Discovery + mDNS / Avahi).
+#[cfg(feature = "provider-host")]
+fn scan_network_row(
+    app: &Entity<AtlasApp>,
+    scanning: bool,
+    hover: Hsla,
+    muted: Hsla,
+    fg: Hsla,
+) -> impl IntoElement {
+    let app = app.clone();
+    let icon_color = hsla(
+        muted.hue.into_positive_degrees() / 360.0,
+        muted.saturation,
+        muted.lightness,
+        0.7,
+    );
+    let label = if scanning {
+        rust_i18n::t!("sidebar_scanning_network").to_string()
+    } else {
+        rust_i18n::t!("sidebar_scan_network").to_string()
+    };
+    h_flex()
+        .id("network-scan-row")
+        .block_mouse_except_scroll()
+        .w_full()
+        .h(crate::ui::rem_px(24.))
+        .px_2()
+        .gap(crate::ui::rem_px(8.))
+        .items_center()
+        .rounded(px(7.))
+        .when(!scanning, |s| s.cursor_pointer().hover(|h| h.bg(hover).text_color(fg)))
+        .text_color(muted)
+        .child(
+            RowInk::new(
+                label,
+                RowIcon::Theme(AtlasIcon::GlobeSimple, icon_color),
+                muted,
+                false,
+            )
+            .into_element(),
+        )
+        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+            if scanning {
+                return;
+            }
+            app.update(cx, |this, cx| {
+                this.scan_network_hosts();
+                cx.notify();
+            });
+        })
 }
 
 /// Always-visible "+ Add cloud drive" row that incites the user to connect.

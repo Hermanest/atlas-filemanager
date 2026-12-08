@@ -146,6 +146,11 @@ impl MenuCanvas {
             on_edit_shortcut,
         }
     }
+
+    pub fn with_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = ElementId::Name(id.into());
+        self
+    }
 }
 
 impl IntoElement for MenuCanvas {
@@ -402,14 +407,14 @@ impl Element for MenuCanvas {
                                     12.0 * zoom,
                                     12.0 * zoom,
                                 ),
-                                if row.expanded {
-                                    AtlasIcon::CaretDown
-                                } else {
-                                    AtlasIcon::CaretRight
-                                },
+                                AtlasIcon::CaretRight,
                                 false,
                                 12.0 * zoom,
-                                color,
+                                if row.expanded && !is_selected {
+                                    self.colors.accent
+                                } else {
+                                    color
+                                },
                             );
                         }
                     });

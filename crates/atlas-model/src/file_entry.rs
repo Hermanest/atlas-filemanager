@@ -193,6 +193,21 @@ impl FileEntry {
         (self.flags & (1 << 5) != 0).then_some(self.size_bytes)
     }
 
+    pub fn with_size(&self, size: Option<u64>) -> Self {
+        let mut next = self.clone();
+        match size {
+            Some(bytes) => {
+                next.size_bytes = bytes;
+                next.flags |= 1 << 5;
+            }
+            None => {
+                next.size_bytes = 0;
+                next.flags &= !(1 << 5);
+            }
+        }
+        next
+    }
+
     pub fn kind(&self) -> FileKind {
         if self.flags & 1 != 0 {
             FileKind::Dir

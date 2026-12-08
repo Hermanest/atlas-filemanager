@@ -163,6 +163,10 @@ pub struct Settings {
     /// (`.exe`, `.lnk`, `.ico`, `.url`, `.msi`, `.scr`, `.cur`, `.cpl`).
     #[serde(default = "default_true")]
     pub native_executable_icons: bool,
+    /// Show recursive folder sizes in Details and Tree views (instant via MFT/USN
+    /// when Atlas Search Service is active, with non-blocking fallback otherwise).
+    #[serde(default = "default_true")]
+    pub show_folder_sizes: bool,
     /// Convert / Actions radial menu preferences.
     pub ring: RingPrefs,
 }
@@ -293,6 +297,7 @@ impl Default for Settings {
             character_key_action: CharacterKeyAction::TypeInFilter,
             icon_style: IconStyle::Auto,
             native_executable_icons: true,
+            show_folder_sizes: true,
             filter_sticky: false,
             thumbnail_cache_mb: default_thumbnail_cache_mb(),
             show_hidden: false,

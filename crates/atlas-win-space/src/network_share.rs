@@ -8,13 +8,13 @@ use windows_sys::Win32::{
         ERROR_ACCESS_DENIED, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT,
         ERROR_ACCOUNT_RESTRICTION, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME, ERROR_BAD_USERNAME,
         ERROR_HOST_UNREACHABLE, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE,
-        ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_NETWORK,
-        ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST, ERROR_SEM_TIMEOUT,
-        ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, NO_ERROR,
+        ERROR_MORE_DATA, ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_MORE_ITEMS,
+        ERROR_NO_NETWORK, ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST,
+        ERROR_SEM_TIMEOUT, ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, HANDLE, NO_ERROR,
     },
     NetworkManagement::WNet::{
-        WNetAddConnection2W, WNetCancelConnection2W, WNetGetProviderNameW, NETRESOURCEW,
-        RESOURCETYPE_DISK,
+        WNetAddConnection2W, WNetCancelConnection2W, WNetCloseEnum, WNetEnumResourceW,
+        WNetGetProviderNameW, WNetOpenEnumW, NETRESOURCEW, RESOURCETYPE_DISK, RESOURCE_GLOBALNET,
     },
     Security::Credentials::{
         CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_ENTERPRISE, CRED_TYPE_DOMAIN_PASSWORD,
@@ -127,6 +127,89 @@ fn smb_provider() -> Option<Vec<u16>> {
     let mut len = name.len() as u32;
     let code = unsafe { WNetGetProviderNameW(WNNC_NET_LANMAN, name.as_mut_ptr(), &mut len) };
     (code == NO_ERROR && name.contains(&0)).then_some(name)
+}
+
+/// Enumerate visible disk shares on `\\server` (e.g. `\\NAS\media`) using Windows'
+/// WNet API with the current user's session. Returns UNC paths (`\\server\share`),
+/// skipping administrative `$` shares. Blocks on network I/O: call off the UI thread.
+pub fn list_server_shares(server: &str) -> Vec<String> {
+    let trimmed = server.trim().trim_matches('\\').trim_matches('/');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    const RESOURCEDISPLAYTYPE_SERVER: u32 = 0x0000_0002;
+    let mut remote = wide(&format!(r"\\{trimmed}"));
+    let mut provider = smb_provider();
+    let mut root = NETRESOURCEW {
+        dwScope: RESOURCE_GLOBALNET,
+        dwType: RESOURCETYPE_DISK,
+        dwDisplayType: RESOURCEDISPLAYTYPE_SERVER,
+        dwUsage: 0,
+        lpLocalName: ptr::null_mut(),
+        lpRemoteName: remote.as_mut_ptr(),
+        lpComment: ptr::null_mut(),
+        lpProvider: provider
+            .as_mut()
+            .map_or(ptr::null_mut(), |name| name.as_mut_ptr()),
+    };
+    let mut handle: HANDLE = 0;
+    let code = unsafe {
+        WNetOpenEnumW(
+            RESOURCE_GLOBALNET,
+            RESOURCETYPE_DISK,
+            0,
+            &mut root,
+            &mut handle,
+        )
+    };
+    if code != NO_ERROR || handle == 0 {
+        return Vec::new();
+    }
+
+    let mut shares = Vec::new();
+    let mut buf = vec![0u64; 16 * 1024 / 8];
+    loop {
+        let mut count = u32::MAX;
+        let mut buf_size = (buf.len() * 8) as u32;
+        let rc = unsafe {
+            WNetEnumResourceW(
+                handle,
+                &mut count,
+                buf.as_mut_ptr().cast(),
+                &mut buf_size,
+            )
+        };
+        if rc == NO_ERROR || rc == ERROR_MORE_DATA {
+            let items = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize)
+            };
+            for item in items {
+                if item.lpRemoteName.is_null() {
+                    continue;
+                }
+                let mut len = 0usize;
+                while unsafe { *item.lpRemoteName.add(len) } != 0 {
+                    len += 1;
+                }
+                let raw = unsafe { std::slice::from_raw_parts(item.lpRemoteName, len) };
+                let path = String::from_utf16_lossy(raw);
+                if !path.is_empty() && !path.ends_with('$') {
+                    shares.push(path);
+                }
+            }
+            if rc == NO_ERROR {
+                break;
+            }
+        } else if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        } else {
+            break;
+        }
+    }
+    unsafe { WNetCloseEnum(handle) };
+    shares.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    shares.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    shares
 }
 
 /// Close Atlas's session to the share. Open files keep it alive (no force).

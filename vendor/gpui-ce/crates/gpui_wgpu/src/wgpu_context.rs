@@ -783,22 +783,26 @@ impl WgpuContext {
                 _ => 1,
             };
 
-            #[cfg(target_vendor = "apple")]
-            let type_priority: u8 = match info.device_type {
-                // Preserves the native renderer's low-power preference on Intel Macs.
-                wgpu::DeviceType::IntegratedGpu => 0,
-                wgpu::DeviceType::DiscreteGpu => 1,
-                wgpu::DeviceType::Other => 2,
-                wgpu::DeviceType::VirtualGpu => 3,
-                wgpu::DeviceType::Cpu => 4,
-            };
-            #[cfg(not(target_vendor = "apple"))]
+            let prefer_discrete = std::env::var("GPUI_HIGH_PERF_GPU")
+                .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
             let type_priority: u8 = if info.device_type == wgpu::DeviceType::Cpu {
                 4
-            } else {
+            } else if prefer_discrete {
                 match info.device_type {
                     wgpu::DeviceType::DiscreteGpu => 0,
                     wgpu::DeviceType::IntegratedGpu => 1,
+                    wgpu::DeviceType::Other => 2,
+                    wgpu::DeviceType::VirtualGpu => 3,
+                    wgpu::DeviceType::Cpu => 4,
+                }
+            } else {
+                // Prefer integrated GPU on dual-GPU laptops when compositor_gpu
+                // didn't disambiguate, preventing cross-GPU X11/Wayland swapchain
+                // stalls and dGPU wakeups for a 2D UI. Single-dGPU desktops have no
+                // IntegratedGpu so they still select their discrete card immediately.
+                match info.device_type {
+                    wgpu::DeviceType::IntegratedGpu => 0,
+                    wgpu::DeviceType::DiscreteGpu => 1,
                     wgpu::DeviceType::Other => 2,
                     wgpu::DeviceType::VirtualGpu => 3,
                     wgpu::DeviceType::Cpu => 4,

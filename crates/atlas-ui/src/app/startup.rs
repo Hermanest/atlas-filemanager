@@ -631,6 +631,14 @@ impl App {
             total_ms = startup_started.elapsed().as_millis(),
             "startup: extensions deferred"
         );
+        // Prewarm Windows ShellNew templates off the UI thread so the "New >"
+        // context submenu opens instantaneously on first right-click.
+        #[cfg(windows)]
+        let _ = std::thread::Builder::new()
+            .name("shell-new-prewarm".into())
+            .spawn(|| {
+                let _ = atlas_win_space::shell_new::cached_templates();
+            });
 
         // Channels and input wake this task. Timers exist only for active
         // animations, queries, caret edges and toast deadlines.
@@ -929,6 +937,12 @@ impl App {
             recycle_bin_status_checked: false,
             recycle_bin_status_dirty: false,
             recycle_bin_icon_dirty: false,
+            folder_size_cache: HashMap::new(),
+            folder_size_cancels: HashMap::new(),
+            discovered_hosts: Vec::new(),
+            network_scanning: false,
+            network_scanned_once: false,
+            network_host_shares: HashMap::new(),
             view_selection_pending: Default::default(),
             tab_reorder_preview: None,
             view_scroll_pending: Default::default(),

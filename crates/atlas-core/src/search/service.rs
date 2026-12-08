@@ -11,6 +11,8 @@ pub enum ServiceRequest {
     Hello { protocol: u32 },
     Search(SearchQuery),
     Status,
+    /// Query recursive byte totals for a batch of directory paths.
+    FolderSizes(Vec<std::path::PathBuf>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,6 +20,9 @@ pub enum ServiceResponse {
     Hello { protocol: u32, schema: u32 },
     Search(SearchBatch),
     Status(Vec<SearchProgress>),
+    /// 1:1 recursive byte totals for `ServiceRequest::FolderSizes`.
+    /// `None` indicates the path is not covered by a complete live index.
+    FolderSizes(Vec<Option<u64>>),
     Error(String),
 }
 
@@ -68,6 +73,33 @@ impl WindowsServiceBackend {
             std::io::ErrorKind::Unsupported,
             "Search service unavailable",
         ))
+    }
+
+    /// Query recursive folder sizes in bounded chunks so each IPC message stays
+    /// well within the named-pipe buffer limit even for directories with thousands
+    /// of subfolders.
+    pub fn folder_sizes(&self, dirs: &[std::path::PathBuf]) -> std::io::Result<Vec<Option<u64>>> {
+        const CHUNK_SIZE: usize = 128;
+        if dirs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(dirs.len());
+        for chunk in dirs.chunks(CHUNK_SIZE) {
+            match self.request(&ServiceRequest::FolderSizes(chunk.to_vec()))? {
+                ServiceResponse::FolderSizes(mut sizes) => {
+                    sizes.resize(chunk.len(), None);
+                    out.extend(sizes);
+                }
+                ServiceResponse::Error(err) => return Err(std::io::Error::other(err)),
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "unexpected folder size response",
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

@@ -475,12 +475,22 @@ impl X11WindowState {
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
-        let visual = match visual_set.transparent {
-            Some(visual) => visual,
-            None => {
-                log::warn!("Unable to find a transparent visual",);
-                visual_set.inherit
+        let allow_x11_transparency = params.kind == WindowKind::PopUp
+            || std::env::var("ATLAS_X11_TRANSPARENCY")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let visual = if allow_x11_transparency {
+            match visual_set.transparent {
+                Some(visual) => visual,
+                None => {
+                    log::warn!("Unable to find a transparent visual",);
+                    visual_set.inherit
+                }
             }
+        } else {
+            // Default to a 24-bit opaque visual on X11. 32-bit ARGB visuals with
+            // Vulkan WSI trigger swapchain alpha/VRAM corruption on compositors
+            // like Muffin (Linux Mint/Cinnamon) and Xfwm when no compositor blur exists.
+            visual_set.opaque.unwrap_or(visual_set.inherit)
         };
         log::info!("Using {:?}", visual);
 

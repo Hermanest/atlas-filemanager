@@ -126,20 +126,20 @@ impl WgpuRenderer {
         if !self.target.is_configured() {
             return false;
         }
-        let frame = match self
+        let current = self
             .resources()
             .surface
             .as_ref()
             .expect("draw requires a configured surface")
-            .get_current_texture()
-        {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                drop(frame);
-                self.reconfigure_surface();
-                return false;
+            .get_current_texture();
+        let (frame, suboptimal) = match current {
+            wgpu::CurrentSurfaceTexture::Success(frame) => {
+                self.target.set_suboptimal_reconfigured(false);
+                (frame, false)
             }
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.target.set_suboptimal_reconfigured(false);
                 self.reconfigure_surface();
                 return false;
             }
@@ -160,6 +160,14 @@ impl WgpuRenderer {
         let rendered = self.render_to_view(scene, &view);
         if rendered {
             frame.present();
+            // Per Vulkan spec, VK_SUBOPTIMAL_KHR still yields a valid presentable frame.
+            // Present it first so X11 compositors (e.g. Muffin on Linux Mint) never show
+            // stale VRAM or spin in an infinite drop-and-reconfigure hang loop; then
+            // reconfigure at most once per suboptimal streak.
+            if suboptimal && !self.target.suboptimal_reconfigured() {
+                self.target.set_suboptimal_reconfigured(true);
+                self.reconfigure_surface();
+            }
         } else {
             // Vulkan's native swapchain cannot release an acquired image just
             // by dropping it. Repeated failed frames would exhaust its images

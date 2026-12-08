@@ -10,6 +10,7 @@ pub(super) struct RenderTarget {
     maximum_dimension: u32,
     configured: bool,
     needs_redraw: bool,
+    suboptimal_reconfigured: bool,
     clear_color: wgpu::Color,
 }
 
@@ -88,6 +89,7 @@ impl RenderTarget {
             maximum_dimension,
             configured: surface.is_some(),
             needs_redraw: false,
+            suboptimal_reconfigured: false,
             clear_color: clear_color(requested.transparent),
         })
     }
@@ -103,7 +105,16 @@ impl RenderTarget {
         }
         self.config.width = width;
         self.config.height = height;
+        self.suboptimal_reconfigured = false;
         true
+    }
+
+    pub(super) fn suboptimal_reconfigured(&self) -> bool {
+        self.suboptimal_reconfigured
+    }
+
+    pub(super) fn set_suboptimal_reconfigured(&mut self, value: bool) {
+        self.suboptimal_reconfigured = value;
     }
 
     /// Returns whether blend pipelines must be rebuilt.
@@ -266,10 +277,8 @@ fn clear_color(transparent: bool) -> wgpu::Color {
     }
     #[cfg(target_os = "windows")]
     return wgpu::Color::WHITE;
-    #[cfg(target_os = "macos")]
-    return wgpu::Color::BLACK;
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    wgpu::Color::TRANSPARENT
+    #[cfg(not(target_os = "windows"))]
+    wgpu::Color::BLACK
 }
 
 #[cfg(test)]

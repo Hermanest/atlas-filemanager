@@ -309,17 +309,29 @@ impl App {
             // Cached rows/tabs painted the other icon variant.
             self.relist_panes(|_| true);
         }
+        // X11 compositors (e.g. Muffin on Linux Mint/Cinnamon) have no native
+        // backdrop blur API, so switching the live Vulkan swapchain to Inherit
+        // alpha only exposes raw transparency and driver compositing glitches.
+        let x11_opaque_only = cfg!(target_os = "linux")
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && !std::env::var("ATLAS_X11_TRANSPARENCY")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         // Solid themes may still use a translucent canvas (e.g. Atlas Ember's
         // sidebar/preview): blur the desktop behind it, keep the cards opaque.
         let needs_translucent_solid =
-            !wants_backdrop && Theme::global(cx).colors.background.alpha < 0.999;
+            !x11_opaque_only && !wants_backdrop && Theme::global(cx).colors.background.alpha < 0.999;
         // Apply the final OS backdrop in a single call (never Opaque -> Blurred)
         // so DWM composition does not flash on startup or theme reload.
-        window.set_background_appearance(if wants_backdrop || needs_translucent_solid {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        window.set_background_appearance(
+            if !x11_opaque_only && (wants_backdrop || needs_translucent_solid) {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+        );
+        if x11_opaque_only {
+            Theme::global_mut(cx).colors.background.alpha = 1.0;
+        }
         if needs_translucent_solid {
             apply_translucent_solid_material(
                 &mut Theme::global_mut(cx).colors,
@@ -330,8 +342,15 @@ impl App {
             apply_frosted_material(
                 &mut Theme::global_mut(cx).colors,
                 config.mode,
-                self.state.settings.glass_opacity,
+                if x11_opaque_only {
+                    1.0
+                } else {
+                    self.state.settings.glass_opacity
+                },
             );
+            if x11_opaque_only {
+                Theme::global_mut(cx).colors.background.alpha = 1.0;
+            }
         }
         if let Some(accent) = self
             .state

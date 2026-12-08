@@ -456,6 +456,11 @@ fn handle_client(
                     complete: true,
                 })
             }
+            ServiceRequest::FolderSizes(paths) => {
+                // Linux daemon prunes build/cache subdirs and caps depth, so return
+                // None and let Atlas's unpruned background folder-size walker handle it.
+                ServiceResponse::FolderSizes(vec![None; paths.len()])
+            }
         };
 
         let mut payload = serde_json::to_vec(&response)?;

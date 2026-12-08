@@ -68,6 +68,12 @@ pub enum BgResult {
         op_id: u64,
         entries: Vec<FileEntry>,
     },
+    /// Progressive recursive folder sizes resolved via MFT/USN service or background walk.
+    FolderSizesReady {
+        tab: TabId,
+        op_id: u64,
+        sizes: Vec<(PathBuf, u64)>,
+    },
     DirListError {
         tab: TabId,
         op_id: u64,
@@ -222,6 +228,13 @@ pub enum BgResult {
     DeviceActionFailed(String),
     /// The set of removable devices changed (e.g. after unmount); refresh sidebar.
     DevicesChanged,
+    /// LAN network discovery (WS-Discovery + mDNS / Avahi) finished.
+    NetworkScanComplete(Vec<crate::network_share::DiscoveredHost>),
+    /// SMB shares discovered on a specific Windows LAN host via WNet enumeration.
+    NetworkServerShares {
+        host: String,
+        shares: Vec<String>,
+    },
     /// A batch of files whose contents matched the goto bar's content search. `gen`
     /// tags the search generation so stale batches (from an older query) are dropped.
     ContentResults {

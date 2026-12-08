@@ -4,6 +4,27 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoveryProtocol {
+    WsDiscovery,
+    Mdns,
+    Avahi,
+}
+
+/// A machine or file server discovered on the local network via WS-Discovery,
+/// mDNS/DNS-SD, or Avahi.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DiscoveredHost {
+    /// Human-friendly display name (hostname or advertised service instance).
+    pub name: String,
+    /// Hostname or IP address used to connect (e.g. `192.168.1.20` or `nas.local`).
+    pub host: String,
+    /// Protocol that reported this host.
+    pub protocol: DiscoveryProtocol,
+    /// Advertised file-sharing protocols (e.g. `"SMB"`, `"SFTP"`, `"FTP"`, `"WebDAV"`, `"WSD"`).
+    pub services: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NetworkShare {
     pub name: String,

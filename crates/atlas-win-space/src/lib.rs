@@ -47,6 +47,7 @@ pub mod pdf;
 pub mod persistence;
 pub mod process_job;
 pub mod recycle;
+pub mod shell_new;
 pub mod single_instance;
 pub mod storage;
 pub mod vault_driver;

@@ -885,25 +885,39 @@ impl PlatformWindow for WindowsWindow {
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;
 
-        // using Dwm APIs for Mica and MicaAlt backdrops.
-        // others follow the set_window_composition_attribute approach
+        // On Windows 11 22H2+ (build >= 22621), use the official DWM-composited
+        // system backdrop API instead of legacy SetWindowCompositionAttribute
+        // acrylic (state=4), which stalls DWM globally whenever overlays (such
+        // as PowerToys Find My Mouse) or window drags pass over it.
         match background_appearance {
             WindowBackgroundAppearance::Opaque => {
+                dwm_set_window_composition_attribute(hwnd, 1); // DWMSBT_NONE
                 set_window_composition_attribute(hwnd, None, 0);
             }
             WindowBackgroundAppearance::Transparent => {
+                dwm_set_window_composition_attribute(hwnd, 1); // DWMSBT_NONE
                 set_window_composition_attribute(hwnd, None, 2);
             }
             WindowBackgroundAppearance::Blurred => {
-                set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
+                if dwm_set_window_composition_attribute(hwnd, 3) {
+                    // DWMSBT_TRANSIENTWINDOW => hardware-composited Windows 11 Acrylic.
+                    // Ensure legacy SWCA accent is cleared so DWM never takes the slow path.
+                    set_window_composition_attribute(hwnd, None, 0);
+                } else {
+                    set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
+                }
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, 2);
+                if dwm_set_window_composition_attribute(hwnd, 2) {
+                    set_window_composition_attribute(hwnd, None, 0);
+                }
             }
             WindowBackgroundAppearance::MicaAltBackdrop => {
                 // DWMSBT_TABBEDWINDOW => MicaAlt
-                dwm_set_window_composition_attribute(hwnd, 4);
+                if dwm_set_window_composition_attribute(hwnd, 4) {
+                    set_window_composition_attribute(hwnd, None, 0);
+                }
             }
         }
     }
@@ -1635,28 +1649,35 @@ fn retrieve_window_placement(
     Ok(placement)
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
+fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) -> bool {
     let mut version = windows::Win32::System::SystemInformation::OSVERSIONINFOW::default();
     version.dwOSVersionInfoSize = std::mem::size_of_val(&version) as u32;
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
 
-    // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
-    // using SetWindowCompositionAttributeType as a fallback
+    // DWMWA_SYSTEMBACKDROP_TYPE is available only on build 22621 (Win11 22H2) or later;
+    // older builds fall back to SetWindowCompositionAttribute.
     if !status.is_ok() || version.dwBuildNumber < 22621 {
-        return;
+        return false;
     }
 
+    // DWM system backdrops only paint over the extended glass frame; extend to
+    // the full client area for blurred/Mica materials and collapse back for none.
+    let margin = if backdrop_type <= 1 { 0 } else { -1 };
+    let margins = MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
     unsafe {
-        let result = DwmSetWindowAttribute(
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const _,
             std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+        )
+        .is_ok()
     }
 }
 
@@ -1719,7 +1740,9 @@ pub(crate) fn set_blur_during_size_move(hwnd: HWND, appearance: WindowBackground
     let mut version = windows::Win32::System::SystemInformation::OSVERSIONINFOW::default();
     version.dwOSVersionInfoSize = std::mem::size_of_val(&version) as u32;
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
-    if !status.is_ok() || version.dwBuildNumber < 22000 {
+    // Only Win11 21H2 (22000..22621) uses legacy SWCA acrylic and needs the drag
+    // workaround; 22H2+ (build >= 22621) uses native DWMWA_SYSTEMBACKDROP_TYPE.
+    if !status.is_ok() || version.dwBuildNumber < 22000 || version.dwBuildNumber >= 22621 {
         return;
     }
     if moving {

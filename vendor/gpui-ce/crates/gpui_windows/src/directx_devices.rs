@@ -16,8 +16,9 @@ use windows::Win32::{
             D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
         Dxgi::{
-            CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIFactory6,
+            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
+            DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIFactory6,
         },
     },
 };
@@ -152,6 +153,39 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
     unsafe { Ok(CreateDXGIFactory2(factory_flag)?) }
 }
 
+fn try_create_adapter_device(
+    adapter: &IDXGIAdapter1,
+    debug_layer_available: bool,
+    skip_software: bool,
+) -> Option<(
+    IDXGIAdapter1,
+    ID3D11Device,
+    ID3D11DeviceContext,
+    D3D_FEATURE_LEVEL,
+)> {
+    if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+        let is_software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        if skip_software && is_software {
+            return None;
+        }
+        let gpu_name = String::from_utf16_lossy(&desc.Description)
+            .trim_matches(char::from(0))
+            .to_string();
+        log::info!("Using GPU: {}", gpu_name);
+    }
+    let mut context: Option<ID3D11DeviceContext> = None;
+    let mut feature_level = D3D_FEATURE_LEVEL::default();
+    let device = get_device(
+        adapter,
+        Some(&mut context),
+        Some(&mut feature_level),
+        debug_layer_available,
+    )
+    .log_err()?;
+    let context = context?;
+    Some((adapter.clone(), device, context, feature_level))
+}
+
 #[inline]
 fn get_adapter(
     dxgi_factory: &IDXGIFactory6,
@@ -162,32 +196,40 @@ fn get_adapter(
     ID3D11DeviceContext,
     D3D_FEATURE_LEVEL,
 )> {
+    // Prefer the minimum-power (integrated) GPU on hybrid Optimus/Switchable laptops
+    // so rendering happens on the same GPU that drives the display & DWM, avoiding
+    // cross-adapter PCIe copies and discrete GPU wake-ups.
+    let preference = if std::env::var("GPUI_HIGH_PERF_GPU")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
+    } else {
+        DXGI_GPU_PREFERENCE_MINIMUM_POWER
+    };
+
+    for adapter_index in 0.. {
+        let adapter: IDXGIAdapter1 = match unsafe {
+            dxgi_factory.EnumAdapterByGpuPreference(adapter_index, preference)
+        } {
+            Ok(adapter) => adapter,
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(_) => break,
+        };
+        if let Some(found) = try_create_adapter_device(&adapter, debug_layer_available, true) {
+            return Ok(found);
+        }
+    }
+
+    // Fallback to default DXGI enumeration order (including software adapters if
+    // no hardware D3D11 FL11+ GPU is present).
     for adapter_index in 0.. {
         let adapter: IDXGIAdapter1 = match unsafe { dxgi_factory.EnumAdapters(adapter_index) } {
             Ok(adapter) => adapter.cast()?,
             Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
             Err(error) => return Err(error.into()),
         };
-        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
-            let gpu_name = String::from_utf16_lossy(&desc.Description)
-                .trim_matches(char::from(0))
-                .to_string();
-            log::info!("Using GPU: {}", gpu_name);
-        }
-        // Check to see whether the adapter supports Direct3D 11 and create
-        // the device if it does.
-        let mut context: Option<ID3D11DeviceContext> = None;
-        let mut feature_level = D3D_FEATURE_LEVEL::default();
-        if let Some(device) = get_device(
-            &adapter,
-            Some(&mut context),
-            Some(&mut feature_level),
-            debug_layer_available,
-        )
-        .log_err()
-        {
-            let context = context.context("D3D11CreateDevice returned no device context")?;
-            return Ok((adapter, device, context, feature_level));
+        if let Some(found) = try_create_adapter_device(&adapter, debug_layer_available, false) {
+            return Ok(found);
         }
     }
 

@@ -2,6 +2,8 @@
 // and a windowless GUI-subsystem child keeps Windows' app-starting cursor
 // spinning for ~5 s after every launch.
 
+mod folder_sizes;
+
 #[cfg(not(windows))]
 pub mod arena_index;
 
@@ -21,6 +23,7 @@ mod mapped_index;
 
 #[cfg(windows)]
 mod windows_impl {
+    use super::folder_sizes;
     use super::mapped_index;
 
     use anyhow::Context as _;
@@ -71,8 +74,15 @@ mod windows_impl {
 
     const SERVICE_NAME: &str = "AtlasSearchService";
 
+    struct VolumeFolderSizes {
+        ledger: folder_sizes::VolumeSizeLedger,
+        journal_id: u64,
+        next_usn: i64,
+    }
+
     struct State {
         volumes: RwLock<Vec<(char, MappedVolume)>>,
+        folder_sizes: RwLock<std::collections::HashMap<char, VolumeFolderSizes>>,
         progress: RwLock<Vec<SearchProgress>>,
         latest_query: AtomicU64,
         search_gate: Mutex<()>,
@@ -91,6 +101,7 @@ mod windows_impl {
         fn default() -> Self {
             Self {
                 volumes: RwLock::new(Vec::new()),
+                folder_sizes: RwLock::new(std::collections::HashMap::new()),
                 progress: RwLock::new(Vec::new()),
                 latest_query: AtomicU64::new(0),
                 search_gate: Mutex::new(()),
@@ -356,6 +367,9 @@ mod windows_impl {
         let worker_state = state.clone();
         let worker_stop = stop.clone();
         thread::spawn(move || index_loop(&worker_state, &worker_stop));
+        let sizes_state = state.clone();
+        let sizes_stop = stop.clone();
+        thread::spawn(move || folder_sizes_loop(&sizes_state, &sizes_stop));
         let result = serve_pipe(state, &stop);
         if !mutex.is_null() && mutex != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
             unsafe { CloseHandle(mutex) };
@@ -489,6 +503,194 @@ mod windows_impl {
             }
             thread::sleep(Duration::from_secs(2));
         }
+    }
+
+    fn folder_sizes_loop(state: &State, stop: &AtomicBool) {
+        let mut tracked_letters = Vec::new();
+        for letter in drive_letters() {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            match build_volume_folder_sizes(letter, stop) {
+                Ok(Some(entry)) => {
+                    eprintln!(
+                        "[{letter}:\\] folder-size ledger ready: {} dirs, {} files",
+                        entry.ledger.dir_count(),
+                        entry.ledger.file_count()
+                    );
+                    state
+                        .folder_sizes
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(letter, entry);
+                    tracked_letters.push(letter);
+                }
+                Ok(None) => {}
+                Err(err) if is_permission_denied(&err) => {
+                    // Unelevated console mode cannot stream raw $MFT; exit quietly so
+                    // Atlas uses its background directory-size fallback with zero spin.
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("[{letter}:\\] folder-size ledger skipped: {err}");
+                }
+            }
+        }
+
+        if tracked_letters.is_empty() {
+            return;
+        }
+
+        while !stop.load(Ordering::Acquire) {
+            let mut rebuild_letters = Vec::new();
+            {
+                let mut map = state
+                    .folder_sizes
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (&letter, entry) in map.iter_mut() {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match replay_folder_sizes(letter, entry) {
+                        Ok(()) => {}
+                        Err(CheckpointError::JournalChanged | CheckpointError::JournalTruncated) => {
+                            rebuild_letters.push(letter);
+                        }
+                        Err(CheckpointError::Io(_)) => {}
+                    }
+                }
+            }
+            for letter in rebuild_letters {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Ok(Some(rebuilt)) = build_volume_folder_sizes(letter, stop) {
+                    state
+                        .folder_sizes
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(letter, rebuilt);
+                }
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    fn build_volume_folder_sizes(
+        letter: char,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Option<VolumeFolderSizes>> {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        if !atlas_win_space::mft_space::supported(&root) {
+            return Ok(None);
+        }
+        let before = ntfs::query_journal(letter)?;
+        let started = Instant::now();
+        let mft = atlas_win_space::mft_space::scan(
+            &root,
+            || !stop.load(Ordering::Acquire),
+            |_, _| {},
+        )?;
+        let root_id = mft
+            .records
+            .iter()
+            .find(|r| r.directory && r.reference & folder_sizes::RECORD_MASK == 5)
+            .map_or(5, |r| r.reference);
+        let ledger = folder_sizes::VolumeSizeLedger::from_records(
+            mft.records
+                .into_iter()
+                .map(|r| (r.reference, r.parent, r.directory, r.bytes)),
+            root_id,
+        );
+        eprintln!(
+            "[{letter}:\\] MFT $DATA scan + rollup finished in {:.2}s",
+            started.elapsed().as_secs_f64()
+        );
+        let mut entry = VolumeFolderSizes {
+            ledger,
+            journal_id: before.id,
+            next_usn: before.next_usn,
+        };
+        let _ = replay_folder_sizes(letter, &mut entry);
+        Ok(Some(entry))
+    }
+
+    fn replay_folder_sizes(
+        letter: char,
+        entry: &mut VolumeFolderSizes,
+    ) -> Result<(), CheckpointError> {
+        const REASON_DATA_OVERWRITE: u32 = 0x0000_0001;
+        const REASON_DATA_EXTEND: u32 = 0x0000_0002;
+        const REASON_DATA_TRUNCATION: u32 = 0x0000_0004;
+        const REASON_FILE_CREATE: u32 = 0x0000_0100;
+        const REASON_FILE_DELETE: u32 = 0x0000_0200;
+        const REASON_RENAME_NEW_NAME: u32 = 0x0000_2000;
+        const REASON_SIZE_CHANGE: u32 = REASON_DATA_OVERWRITE
+            | REASON_DATA_EXTEND
+            | REASON_DATA_TRUNCATION
+            | REASON_FILE_CREATE
+            | REASON_RENAME_NEW_NAME;
+
+        let mut dirty_files = std::collections::HashMap::<u64, u64>::new();
+        let journal = ntfs::read_journal(letter, entry.journal_id, entry.next_usn, |rec| {
+            if rec.reason & REASON_FILE_DELETE != 0 {
+                dirty_files.remove(&rec.file_reference);
+                entry.ledger.apply_delete(rec.file_reference);
+            } else if rec.is_dir {
+                if rec.reason & (REASON_FILE_CREATE | REASON_RENAME_NEW_NAME) != 0 {
+                    entry
+                        .ledger
+                        .apply_dir_upsert(rec.file_reference, rec.parent_reference);
+                }
+            } else if rec.reason & REASON_SIZE_CHANGE != 0 {
+                dirty_files.insert(rec.file_reference, rec.parent_reference);
+            }
+            true
+        })?;
+        if !dirty_files.is_empty() {
+            if let Some(root_handle) = folder_sizes::VolumeRootHandle::open(letter) {
+                for (file_ref, parent_ref) in dirty_files {
+                    if let Some(size) = root_handle.file_size_by_id(file_ref) {
+                        entry
+                            .ledger
+                            .apply_file_upsert(file_ref, parent_ref, size);
+                    }
+                }
+            }
+        }
+        entry.next_usn = journal.next_usn;
+        Ok(())
+    }
+
+    fn path_drive_letter(path: &Path) -> Option<char> {
+        let s = path.to_string_lossy();
+        let trimmed = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        let bytes = trimmed.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            Some((bytes[0] as char).to_ascii_uppercase())
+        } else {
+            None
+        }
+    }
+
+    fn query_folder_sizes(state: &State, paths: &[PathBuf]) -> Vec<Option<u64>> {
+        let map = state
+            .folder_sizes
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.is_empty() {
+            return vec![None; paths.len()];
+        }
+        paths
+            .iter()
+            .map(|path| {
+                let letter = path_drive_letter(path)?;
+                let vol = map.get(&letter)?;
+                let file_id = folder_sizes::path_file_id(path)?;
+                vol.ledger.dir_size(file_id)
+            })
+            .collect()
     }
 
     fn is_permission_denied(error: &anyhow::Error) -> bool {
@@ -937,6 +1139,9 @@ mod windows_impl {
                 } else {
                     ServiceResponse::Search(execute_search(state, &query))
                 }
+            }
+            Ok(ServiceRequest::FolderSizes(paths)) => {
+                ServiceResponse::FolderSizes(query_folder_sizes(state, &paths))
             }
             Err(error) => ServiceResponse::Error(error.to_string()),
         };

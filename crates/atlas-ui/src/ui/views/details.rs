@@ -621,9 +621,6 @@ pub fn entry_type_label(entry: &FileEntry) -> String {
 }
 
 pub(crate) fn entry_display_size(entry: &FileEntry) -> String {
-    if entry.kind() == FileKind::Dir {
-        return String::new();
-    }
     entry
         .size()
         .map(atlas_core::util::display::format_size)
