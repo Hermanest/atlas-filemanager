@@ -43,7 +43,7 @@ struct GitHubRelease {
 fn is_newer(current: &str, candidate: &str) -> Result<bool> {
     let current = semver::Version::parse(current.trim_start_matches('v'))?;
     let candidate = semver::Version::parse(candidate.trim_start_matches('v'))?;
-    Ok(candidate.cmp_precedence(&current).is_gt())
+    Ok(candidate > current)
 }
 
 #[cfg(windows)]
