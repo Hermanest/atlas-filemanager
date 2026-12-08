@@ -187,9 +187,6 @@ fn preview_fingerprint(app: &App) -> u64 {
         view.pan_y.to_bits().hash(&mut hasher);
         view.expanded.hash(&mut hasher);
         view.details_open.hash(&mut hasher);
-        view.stack_index.hash(&mut hasher);
-        view.stack_drag.map(f32::to_bits).hash(&mut hasher);
-        view.stack_dx.to_bits().hash(&mut hasher);
         view.viewport
             .map(|bounds| {
                 (
@@ -742,11 +739,6 @@ impl App {
         self.state.clear_preview(tab);
         self.preview_textures.remove(&tab);
         self.multi_textures.remove(&tab);
-        if let Some(view) = self.preview_view.get_mut(&tab) {
-            view.stack_index = 0;
-            view.stack_drag = None;
-            view.stack_dx = 0.0;
-        }
         self.state.preview.multi.insert(
             tab,
             MultiPreviewState {
@@ -2296,36 +2288,6 @@ impl App {
                 },
             );
         let (total_count, total_size) = (*total_count, *total_size);
-        let mut hero = Vec::new();
-        if let Some(container) = container.as_ref() {
-            let kind = if archive {
-                FileKind::File
-            } else {
-                FileKind::Dir
-            };
-            let extension = archive.then(|| {
-                container
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default()
-            });
-            hero.push(HeroItem::Icon {
-                path: container.clone(),
-                kind,
-                extension,
-            });
-        }
-        for e in entries.iter().filter(|e| !e.is_dir).take(2) {
-            hero.push(HeroItem::Icon {
-                path: if archive {
-                    PathBuf::new()
-                } else {
-                    e.path.clone()
-                },
-                kind: FileKind::File,
-                extension: e.extension.clone(),
-            });
-        }
         // Only real thumbnails are shown; while media thumbnails are still
         // loading, reserve the exact ring footprint so the stats and list do
         // not jump downward by 236 px when the first thumbnail arrives.
@@ -2630,234 +2592,6 @@ impl App {
             .into_any_element()
     }
 
-    /// Quick Look-style stack: `front` large in the middle, its neighbours
-    /// peeking out behind on either side. `dx` slides the front card while the
-    /// user swipes.
-    #[allow(dead_code)]
-    fn stack_hero(
-        &self,
-        items: &[HeroItem],
-        front: usize,
-        dx: f32,
-        interactive: bool,
-        muted: Hsla,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        // Opaque cards: translucent theme surfaces would let the stack bleed through.
-        let card_bg = layer_color(cx.theme().background, 0.05, 1.0);
-        let border = cx.theme().border;
-        let card = |item: &HeroItem, edge: f32| -> gpui::Div {
-            let content = match item {
-                HeroItem::Texture(texture) => img(texture.clone())
-                    .size_full()
-                    .rounded(px(10.))
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .into_any_element(),
-                HeroItem::Icon {
-                    path,
-                    kind,
-                    extension,
-                } => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        self.file_icon_for_entry(path, kind, extension.as_deref())
-                            .element(edge * 0.56, muted),
-                    )
-                    .into_any_element(),
-            };
-            div()
-                .size(crate::ui::rem_px(edge))
-                .p(px(4.))
-                .rounded(px(14.))
-                .bg(card_bg)
-                .border_1()
-                .border_color(border.opacity(0.45))
-                .raised_surface()
-                .child(content)
-        };
-        let mut stack = div()
-            .relative()
-            .flex_shrink_0()
-            .w(crate::ui::rem_px(236.))
-            .h(crate::ui::rem_px(150.));
-        let n = items.len();
-        if n == 0 {
-            return stack.into_any_element();
-        }
-        let front = front % n;
-        // Previous card peeks left, next card peeks right.
-        let mut backs: Vec<(usize, f32, &'static str, isize)> = Vec::new();
-        if n > 1 {
-            backs.push(((front + n - 1) % n, 4., "preview-stack-prev", -1));
-        }
-        if n > 2 || (n == 2 && front == 0) {
-            backs.push(((front + 1) % n, 148., "preview-stack-next", 1));
-        }
-        if n == 2 && front == 1 {
-            backs.retain(|b| b.3 < 0);
-        }
-        for (index, left, id, step) in backs {
-            let app = cx.entity();
-            let back = div()
-                .id(id)
-                .accessibility_id(id)
-                .role(gpui::Role::Button)
-                .absolute()
-                .left(crate::ui::rem_px(left))
-                .top(crate::ui::rem_px(4.))
-                .opacity(0.82)
-                .child(card(&items[index], 84.));
-            if !interactive {
-                stack = stack.child(back);
-                continue;
-            }
-            stack = stack.child(back.cursor_pointer().hover(|s| s.opacity(1.)).on_mouse_up(
-                MouseButton::Left,
-                move |_, _, cx| {
-                    app.update(cx, |this, cx| {
-                        let tab = this.state.focused_tile;
-                        let view = this.preview_view.entry(tab).or_default();
-                        if view.stack_dx.abs() >= 4. {
-                            // A swipe that ends over a peeking card is still a swipe.
-                            finish_stack_swipe(this, n, cx);
-                            return;
-                        }
-                        view.stack_index = step_index(view.stack_index, step, n);
-                        view.stack_drag = None;
-                        view.stack_dx = 0.;
-                        cx.notify();
-                    });
-                    cx.stop_propagation();
-                },
-            ));
-        }
-        let lift = (dx.abs() / 160.).min(1.);
-        stack = stack.child(
-            div()
-                .absolute()
-                .left(crate::ui::rem_px(56.))
-                .top(crate::ui::rem_px(24.))
-                .ml(px(dx))
-                .opacity(1. - lift * 0.35)
-                .child(card(&items[front], 124.)),
-        );
-        stack.into_any_element()
-    }
-
-    /// Interactive multi-selection stack: swipe the front photo, scroll, or
-    /// click a peeking card to bring it forward; the caption names the card.
-    #[allow(dead_code)]
-    fn stack_carousel(
-        &self,
-        hero: Vec<(HeroItem, String)>,
-        muted: Hsla,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let n = hero.len();
-        let view = self.preview_view_for_focused();
-        let front = if n == 0 { 0 } else { view.stack_index % n };
-        let caption = hero
-            .get(front)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default();
-        let (items, _): (Vec<HeroItem>, Vec<String>) = hero.into_iter().unzip();
-        let stack = self.stack_hero(&items, front, view.stack_dx, true, muted, cx);
-        let app = cx.entity();
-        let (down, moved, up, out, wheel) =
-            (app.clone(), app.clone(), app.clone(), app.clone(), app);
-        let fg = cx.theme().foreground;
-        v_flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                div()
-                    .id("preview-stack")
-                    .accessibility_id("preview-stack")
-                    .role(gpui::Role::Group)
-                    .cursor(if view.stack_drag.is_some() {
-                        gpui::CursorStyle::ClosedHand
-                    } else {
-                        gpui::CursorStyle::OpenHand
-                    })
-                    .child(stack)
-                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                        down.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            view.stack_drag = Some(f32::from(event.position.x));
-                            view.stack_dx = 0.;
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_move(move |event, _, cx| {
-                        moved.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            let Some(start) = view.stack_drag else { return };
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                view.stack_drag = None;
-                                view.stack_dx = 0.;
-                            } else {
-                                view.stack_dx =
-                                    (f32::from(event.position.x) - start).clamp(-120., 120.);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up.update(cx, |this, cx| finish_stack_swipe(this, n, cx));
-                    })
-                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                        out.update(cx, |this, cx| finish_stack_swipe(this, n, cx));
-                    })
-                    .on_scroll_wheel(move |event, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let amount = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
-                            f32::from(delta.x)
-                        } else {
-                            f32::from(delta.y)
-                        };
-                        wheel.update(cx, |this, cx| {
-                            let tab = this.state.focused_tile;
-                            let view = this.preview_view.entry(tab).or_default();
-                            view.stack_wheel += amount;
-                            if view.stack_wheel.abs() >= 36. {
-                                let step = if view.stack_wheel > 0. { -1 } else { 1 };
-                                view.stack_index = step_index(view.stack_index, step, n);
-                                view.stack_wheel = 0.;
-                                cx.notify();
-                            }
-                        });
-                        cx.stop_propagation();
-                    }),
-            )
-            .when(n > 0, |col| {
-                col.child(
-                    h_flex()
-                        .max_w(crate::ui::rem_px(236.))
-                        .gap_1p5()
-                        .items_center()
-                        .text_xs()
-                        .child(div().min_w(px(0.)).truncate().text_color(fg).child(caption))
-                        .when(n > 1, |row| {
-                            row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .rounded(px(999.))
-                                    .bg(muted.opacity(0.16))
-                                    .text_color(muted)
-                                    .child(format!("{} / {n}", front + 1)),
-                            )
-                        }),
-                )
-            })
-            .into_any_element()
-    }
-
     /// Icon + number chips (labels live in tooltips) and an optional size chip.
     fn stat_row<const N: usize>(
         &self,
@@ -2954,41 +2688,6 @@ fn dir_media_paths(entries: &[atlas_model::preview_cache::DirPreviewEntry]) -> V
         .map(|e| &e.path)
         .take(RING_LIMIT)
         .collect()
-}
-
-/// Cards the multi-selection carousel can cycle through.
-const STACK_LIMIT: usize = 48;
-
-fn step_index(index: usize, step: isize, n: usize) -> usize {
-    if n == 0 {
-        return 0;
-    }
-    (index as isize + step).rem_euclid(n as isize) as usize
-}
-
-/// Release of a swipe: past the threshold the photo slides to its neighbour.
-fn finish_stack_swipe(app: &mut App, n: usize, cx: &mut Context<App>) {
-    let tab = app.state.focused_tile;
-    let view = app.preview_view.entry(tab).or_default();
-    if view.stack_drag.take().is_none() {
-        return;
-    }
-    if view.stack_dx <= -48. {
-        view.stack_index = step_index(view.stack_index, 1, n);
-    } else if view.stack_dx >= 48. {
-        view.stack_index = step_index(view.stack_index, -1, n);
-    }
-    view.stack_dx = 0.;
-    cx.notify();
-}
-
-enum HeroItem {
-    Texture(Arc<RenderImage>),
-    Icon {
-        path: PathBuf,
-        kind: FileKind,
-        extension: Option<String>,
-    },
 }
 
 pub(crate) fn tool_label(name: &str) -> String {

@@ -271,7 +271,6 @@ pub(crate) fn install(view: &Entity<App>, window: &mut Window, cx: &mut gpui::Ap
         origin_pane: None,
         split_pane: None,
         deep_zoomed: false,
-        stack_tested: false,
     };
     cx.spawn(async move |cx| {
         for _ in 0..2400 {
@@ -329,7 +328,6 @@ struct Lab {
     origin_pane: Option<atlas_model::layout_tree::TileId>,
     split_pane: Option<atlas_model::layout_tree::TileId>,
     deep_zoomed: bool,
-    stack_tested: bool,
 }
 
 impl Lab {
@@ -808,47 +806,8 @@ impl Lab {
                 if self.ticks < 40 {
                     return Ok(false);
                 }
-                if !self.stack_tested {
-                    self.capture("preview-multi", window)?;
-                    self.checked("Multi-selection shows stack, kind chips and item list");
-                    let start = current_view(view, cx).stack_index;
-                    click_control("preview-stack-next", window, cx)?;
-                    let clicked = current_view(view, cx).stack_index;
-                    ensure!(
-                        clicked != start,
-                        "Clicking the next card did not advance the stack"
-                    );
-                    let stack = control_bounds("preview-stack", window)?;
-                    let from = stack.center();
-                    let to = point(from.x - px(90.), from.y);
-                    mouse_down(from, window, cx);
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: to,
-                            pressed_button: Some(gpui::MouseButton::Left),
-                            modifiers: gpui::Modifiers::default(),
-                        }),
-                        cx,
-                    );
-                    ensure!(
-                        current_view(view, cx).stack_dx < -40.,
-                        "Swiping did not move the front photo"
-                    );
-                    mouse_up(to, window, cx);
-                    let swiped = current_view(view, cx);
-                    ensure!(
-                        swiped.stack_index != clicked && swiped.stack_drag.is_none(),
-                        "Swipe did not advance the stack or release its drag"
-                    );
-                    self.checked(
-                        "Stack advances by clicking a peeking card and by swiping the photo",
-                    );
-                    self.stack_tested = true;
-                    self.ticks = 0;
-                    return Ok(false);
-                }
-                self.capture("preview-multi-swiped", window)?;
-                self.stack_tested = false;
+                self.capture("preview-multi", window)?;
+                self.checked("Multi-selection shows stack, kind chips and item list");
                 let origin = view.read(cx).state.focused_tile;
                 self.origin_pane = Some(origin);
                 view.update(cx, |app, cx| {

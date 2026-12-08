@@ -1236,12 +1236,6 @@ pub(crate) struct PreviewView {
     pub(crate) details_open: bool,
     pub(crate) viewport: Option<gpui::Bounds<gpui::Pixels>>,
     pub(crate) minimap_drag: bool,
-    /// Multi-selection carousel: front card index, pointer-down x while
-    /// swiping, current swipe offset and accumulated wheel delta.
-    pub(crate) stack_index: usize,
-    pub(crate) stack_drag: Option<f32>,
-    pub(crate) stack_dx: f32,
-    pub(crate) stack_wheel: f32,
 }
 
 impl Default for PreviewView {
@@ -1254,10 +1248,6 @@ impl Default for PreviewView {
             details_open: false,
             viewport: None,
             minimap_drag: false,
-            stack_index: 0,
-            stack_drag: None,
-            stack_dx: 0.0,
-            stack_wheel: 0.0,
         }
     }
 }
