@@ -555,6 +555,22 @@ impl App {
                     had = true;
                     continue;
                 }
+                DndEvent::ShellNewCreated { tile, dir, path } => {
+                    had = true;
+                    // Selection/rename land on the UI thread only if the
+                    // captured pane still shows the destination directory.
+                    let still_shows = self
+                        .tab_data_for(tile)
+                        .and_then(|t| t.location.fs_dir())
+                        .is_some_and(|current| current == dir.as_path());
+                    if still_shows {
+                        self.pending_select = Some((tile, path.clone()));
+                        self.pending_rename = Some((tile, path.clone(), true));
+                    }
+                    let affected = self.affected_tabs_for_path(&path);
+                    self.refresh_tabs(affected);
+                    continue;
+                }
                 DndEvent::Error(msg) => {
                     had = true;
                     self.toast_error(msg);

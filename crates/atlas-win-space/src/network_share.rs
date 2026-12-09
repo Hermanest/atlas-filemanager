@@ -7,14 +7,15 @@ use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT,
         ERROR_ACCOUNT_RESTRICTION, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME, ERROR_BAD_USERNAME,
-        ERROR_HOST_UNREACHABLE, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE,
-        ERROR_MORE_DATA, ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_MORE_ITEMS,
-        ERROR_NO_NETWORK, ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST,
-        ERROR_SEM_TIMEOUT, ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, HANDLE, NO_ERROR,
+        ERROR_HOST_UNREACHABLE, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE, ERROR_MORE_DATA,
+        ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_MORE_ITEMS, ERROR_NO_NETWORK,
+        ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST, ERROR_SEM_TIMEOUT,
+        ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, HANDLE, NO_ERROR,
     },
     NetworkManagement::WNet::{
         WNetAddConnection2W, WNetCancelConnection2W, WNetCloseEnum, WNetEnumResourceW,
-        WNetGetProviderNameW, WNetOpenEnumW, NETRESOURCEW, RESOURCETYPE_DISK, RESOURCE_GLOBALNET,
+        WNetGetProviderNameW, WNetOpenEnumW, NETRESOURCEW, RESOURCETYPE_DISK,
+        RESOURCEUSAGE_CONTAINER, RESOURCE_GLOBALNET,
     },
     Security::Credentials::{
         CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_ENTERPRISE, CRED_TYPE_DOMAIN_PASSWORD,
@@ -45,12 +46,20 @@ pub struct ShareError {
 impl ShareError {
     fn from_code(code: u32) -> Self {
         let kind = match code {
-            ERROR_BAD_NETPATH | ERROR_REM_NOT_LIST | ERROR_NO_NET_OR_BAD_PATH
-            | ERROR_SEM_TIMEOUT | ERROR_NETNAME_DELETED | ERROR_NETWORK_UNREACHABLE
+            ERROR_BAD_NETPATH
+            | ERROR_REM_NOT_LIST
+            | ERROR_NO_NET_OR_BAD_PATH
+            | ERROR_SEM_TIMEOUT
+            | ERROR_NETNAME_DELETED
+            | ERROR_NETWORK_UNREACHABLE
             | ERROR_HOST_UNREACHABLE => ShareErrorKind::Unreachable,
             ERROR_BAD_NET_NAME => ShareErrorKind::NoSuchShare,
-            ERROR_LOGON_FAILURE | ERROR_INVALID_PASSWORD | ERROR_BAD_USERNAME
-            | ERROR_ACCOUNT_RESTRICTION | ERROR_PASSWORD_EXPIRED | ERROR_ACCOUNT_DISABLED
+            ERROR_LOGON_FAILURE
+            | ERROR_INVALID_PASSWORD
+            | ERROR_BAD_USERNAME
+            | ERROR_ACCOUNT_RESTRICTION
+            | ERROR_PASSWORD_EXPIRED
+            | ERROR_ACCOUNT_DISABLED
             | ERROR_ACCOUNT_LOCKED_OUT => ShareErrorKind::SignIn,
             ERROR_ACCESS_DENIED => ShareErrorKind::AccessDenied,
             ERROR_SESSION_CREDENTIAL_CONFLICT => ShareErrorKind::OtherAccount,
@@ -74,7 +83,12 @@ pub struct Connected {
 /// Open `path` (`\\server\share`) with `user`/`password`, or with the current
 /// Windows sign-in when `user` is empty. Blocks until Windows answers, which
 /// can take tens of seconds for an unreachable server: call off the UI thread.
-pub fn connect(path: &str, server: &str, user: &str, password: &str) -> Result<Connected, ShareError> {
+pub fn connect(
+    path: &str,
+    server: &str,
+    user: &str,
+    password: &str,
+) -> Result<Connected, ShareError> {
     let mut remote = wide(path);
     let mut provider = smb_provider();
     let resource = NETRESOURCEW {
@@ -144,7 +158,7 @@ pub fn list_server_shares(server: &str) -> Vec<String> {
         dwScope: RESOURCE_GLOBALNET,
         dwType: RESOURCETYPE_DISK,
         dwDisplayType: RESOURCEDISPLAYTYPE_SERVER,
-        dwUsage: 0,
+        dwUsage: RESOURCEUSAGE_CONTAINER,
         lpLocalName: ptr::null_mut(),
         lpRemoteName: remote.as_mut_ptr(),
         lpComment: ptr::null_mut(),
@@ -172,38 +186,46 @@ pub fn list_server_shares(server: &str) -> Vec<String> {
         let mut count = u32::MAX;
         let mut buf_size = (buf.len() * 8) as u32;
         let rc = unsafe {
-            WNetEnumResourceW(
-                handle,
-                &mut count,
-                buf.as_mut_ptr().cast(),
-                &mut buf_size,
-            )
+            WNetEnumResourceW(handle, &mut count, buf.as_mut_ptr().cast(), &mut buf_size)
         };
-        if rc == NO_ERROR || rc == ERROR_MORE_DATA {
-            let items = unsafe {
-                std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize)
-            };
-            for item in items {
-                if item.lpRemoteName.is_null() {
-                    continue;
+        match rc {
+            ERROR_NO_MORE_ITEMS => break,
+            NO_ERROR => {
+                // `count` is only valid on success; decode only a batch whose
+                // count fits the buffer.
+                let max_items = (buf.len() * 8) / std::mem::size_of::<NETRESOURCEW>();
+                if count as usize > max_items {
+                    break;
                 }
-                let mut len = 0usize;
-                while unsafe { *item.lpRemoteName.add(len) } != 0 {
-                    len += 1;
-                }
-                let raw = unsafe { std::slice::from_raw_parts(item.lpRemoteName, len) };
-                let path = String::from_utf16_lossy(raw);
-                if !path.is_empty() && !path.ends_with('$') {
-                    shares.push(path);
+                let items = unsafe {
+                    std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize)
+                };
+                for item in items {
+                    if item.lpRemoteName.is_null() {
+                        continue;
+                    }
+                    let mut len = 0usize;
+                    while unsafe { *item.lpRemoteName.add(len) } != 0 {
+                        len += 1;
+                    }
+                    let raw = unsafe { std::slice::from_raw_parts(item.lpRemoteName, len) };
+                    let path = String::from_utf16_lossy(raw);
+                    if !path.is_empty() && !path.ends_with('$') {
+                        shares.push(path);
+                    }
                 }
             }
-            if rc == NO_ERROR {
-                break;
+            ERROR_MORE_DATA => {
+                // `count` is not valid on this error; `buf_size` reports the
+                // required buffer size in bytes. Grow the buffer and retry.
+                if buf_size as usize <= buf.len() * 8 {
+                    // The buffer cannot grow; stop instead of looping forever.
+                    break;
+                }
+                buf = vec![0u64; (buf_size as usize + 7) / 8];
+                continue;
             }
-        } else if rc == ERROR_NO_MORE_ITEMS {
-            break;
-        } else {
-            break;
+            _ => break,
         }
     }
     unsafe { WNetCloseEnum(handle) };
@@ -297,7 +319,12 @@ mod tests {
             .err()
             .expect("share must not exist");
         assert_eq!(error.kind, ShareErrorKind::NoSuchShare, "{}", error.message);
-        let error = connect(r"\\atlas-no-such-host.invalid\media", "atlas-no-such-host.invalid", "", "")
+        let error = connect(
+            r"\\atlas-no-such-host.invalid\media",
+            "atlas-no-such-host.invalid",
+            "",
+            "",
+        )
             .err()
             .expect("server must not exist");
         assert_eq!(error.kind, ShareErrorKind::Unreachable, "{}", error.message);

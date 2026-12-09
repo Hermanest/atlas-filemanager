@@ -62,14 +62,14 @@ mod windows_impl {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Security::{RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
         FlushFileBuffers, GetLogicalDrives, MoveFileExW, ReadFile, WriteFile,
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
+        PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
     };
 
     const SERVICE_NAME: &str = "AtlasSearchService";
@@ -78,6 +78,15 @@ mod windows_impl {
         ledger: folder_sizes::VolumeSizeLedger,
         journal_id: u64,
         next_usn: i64,
+        /// Volume serial of the volume the ledger was built for. File IDs are
+        /// only meaningful together with their volume identity, so queries
+        /// compare the opened directory's volume serial against this before
+        /// trusting a record-number hit (mount points make the drive letter
+        /// of the path an unreliable selector).
+        volume_serial: u32,
+        /// Files whose size could not be read yet; they are retried on later
+        /// passes until a successful update or a confirmed deletion.
+        pending_size_refs: std::collections::HashMap<u64, u64>,
     }
 
     struct State {
@@ -507,6 +516,9 @@ mod windows_impl {
 
     fn folder_sizes_loop(state: &State, stop: &AtomicBool) {
         let mut tracked_letters = Vec::new();
+        // Letters whose ledger is not installed (invalidated checkpoint or a
+        // failed initial catch-up); keep retrying them while rebuilding.
+        let mut retry_letters: Vec<char> = Vec::new();
         for letter in drive_letters() {
             if stop.load(Ordering::Acquire) {
                 return;
@@ -525,7 +537,15 @@ mod windows_impl {
                         .insert(letter, entry);
                     tracked_letters.push(letter);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // build_volume_folder_sizes returns None for unsupported
+                    // volumes and for a failed initial journal catch-up; retry
+                    // the latter on the maintenance loop.
+                    let root = PathBuf::from(format!("{letter}:\\"));
+                    if atlas_win_space::mft_space::supported(&root) {
+                        retry_letters.push(letter);
+                    }
+                }
                 Err(err) if is_permission_denied(&err) => {
                     // Unelevated console mode cannot stream raw $MFT; exit quietly so
                     // Atlas uses its background directory-size fallback with zero spin.
@@ -537,7 +557,7 @@ mod windows_impl {
             }
         }
 
-        if tracked_letters.is_empty() {
+        if tracked_letters.is_empty() && retry_letters.is_empty() {
             return;
         }
 
@@ -554,23 +574,47 @@ mod windows_impl {
                     }
                     match replay_folder_sizes(letter, entry) {
                         Ok(()) => {}
-                        Err(CheckpointError::JournalChanged | CheckpointError::JournalTruncated) => {
+                        Err(
+                            CheckpointError::JournalChanged | CheckpointError::JournalTruncated,
+                        ) => {
                             rebuild_letters.push(letter);
                         }
                         Err(CheckpointError::Io(_)) => {}
                     }
                 }
+                // An invalidated ledger must not keep answering queries (its
+                // numeric hits would suppress the directory-walk fallback);
+                // queries miss until a rebuild is installed.
+                for letter in &rebuild_letters {
+                    map.remove(letter);
+                }
             }
-            for letter in rebuild_letters {
+            // Retry invalidated letters and any letter still without an active
+            // ledger, even when no ledger is currently installed for it.
+            let mut to_try: Vec<char> = Vec::new();
+            for letter in rebuild_letters.iter().chain(retry_letters.iter()) {
+                if !to_try.contains(letter) {
+                    to_try.push(*letter);
+                }
+            }
+            for letter in to_try {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                if let Ok(Some(rebuilt)) = build_volume_folder_sizes(letter, stop) {
-                    state
-                        .folder_sizes
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(letter, rebuilt);
+                match build_volume_folder_sizes(letter, stop) {
+                    Ok(Some(rebuilt)) => {
+                        state
+                            .folder_sizes
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(letter, rebuilt);
+                        retry_letters.retain(|candidate| *candidate != letter);
+                    }
+                    _ => {
+                        if !retry_letters.contains(&letter) {
+                            retry_letters.push(letter);
+                        }
+                    }
                 }
             }
             thread::sleep(Duration::from_secs(2));
@@ -611,8 +655,13 @@ mod windows_impl {
             ledger,
             journal_id: before.id,
             next_usn: before.next_usn,
+            volume_serial: atlas_win_space::storage::volume_serial(&root).unwrap_or(0),
+            pending_size_refs: std::collections::HashMap::new(),
         };
-        let _ = replay_folder_sizes(letter, &mut entry);
+        // An invalid journal checkpoint must not publish a stale ledger.
+        if replay_folder_sizes(letter, &mut entry).is_err() {
+            return Ok(None);
+        }
         Ok(Some(entry))
     }
 
@@ -637,6 +686,8 @@ mod windows_impl {
             if rec.reason & REASON_FILE_DELETE != 0 {
                 dirty_files.remove(&rec.file_reference);
                 entry.ledger.apply_delete(rec.file_reference);
+                // A confirmed deletion clears any pending size retry.
+                entry.pending_size_refs.remove(&rec.file_reference);
             } else if rec.is_dir {
                 if rec.reason & (REASON_FILE_CREATE | REASON_RENAME_NEW_NAME) != 0 {
                     entry
@@ -648,14 +699,27 @@ mod windows_impl {
             }
             true
         })?;
-        if !dirty_files.is_empty() {
+        // Resolve every file with a new size record plus any file whose size
+        // was previously unreadable; failed reads are retained for a later pass.
+        let mut to_resolve = dirty_files;
+        for (file_ref, parent_ref) in entry.pending_size_refs.drain() {
+            to_resolve.entry(file_ref).or_insert(parent_ref);
+        }
+        if !to_resolve.is_empty() {
             if let Some(root_handle) = folder_sizes::VolumeRootHandle::open(letter) {
-                for (file_ref, parent_ref) in dirty_files {
+                for (file_ref, parent_ref) in to_resolve {
                     if let Some(size) = root_handle.file_size_by_id(file_ref) {
-                        entry
-                            .ledger
-                            .apply_file_upsert(file_ref, parent_ref, size);
+                        entry.ledger.apply_file_upsert(file_ref, parent_ref, size);
+                    } else {
+                        // The size could not be read yet; retry on a later pass.
+                        entry.pending_size_refs.insert(file_ref, parent_ref);
                     }
+                }
+            } else {
+                // Without a volume handle no size can be read; retain the
+                // files for a later pass.
+                for (file_ref, parent_ref) in to_resolve {
+                    entry.pending_size_refs.insert(file_ref, parent_ref);
                 }
             }
         }
@@ -687,10 +751,48 @@ mod windows_impl {
             .map(|path| {
                 let letter = path_drive_letter(path)?;
                 let vol = map.get(&letter)?;
-                let file_id = folder_sizes::path_file_id(path)?;
+                let (serial, file_id) = folder_sizes::path_volume_and_file_id(path)?;
+                // File IDs are only meaningful with their volume identity: a
+                // path below a mount point (e.g. `C:\Mount`) can carry another
+                // volume's record numbers, which must not hit this ledger.
+                if vol.volume_serial == 0 || serial != vol.volume_serial {
+                    return None;
+                }
                 vol.ledger.dir_size(file_id)
             })
             .collect()
+    }
+
+    /// Folder totals for one pipe caller. The pipe is open to every local
+    /// authenticated user, but this service runs elevated: the caller's own
+    /// filesystem permissions and the private-path policy must be enforced
+    /// before a raw-volume total is returned, instead of relying on the
+    /// service account's access. Authorization is established by
+    /// impersonating the pipe client and proving the caller can list the
+    /// requested directory; any path whose authorization cannot be
+    /// established is answered with a miss.
+    fn folder_sizes_for_caller(pipe: HANDLE, state: &State, paths: &[PathBuf]) -> Vec<Option<u64>> {
+        let authorized: Vec<bool> = if unsafe { ImpersonateNamedPipeClient(pipe) } != 0 {
+            let result = paths
+                .iter()
+                .map(|path| {
+                    !atlas_core::vault::is_private_path(path) && std::fs::read_dir(path).is_ok()
+                })
+                .collect();
+            unsafe {
+                RevertToSelf();
+            }
+            result
+        } else {
+            vec![false; paths.len()]
+        };
+        let mut sizes = query_folder_sizes(state, paths);
+        for (size, allowed) in sizes.iter_mut().zip(authorized.iter()) {
+            if !allowed {
+                *size = None;
+            }
+        }
+        sizes
     }
 
     fn is_permission_denied(error: &anyhow::Error) -> bool {
@@ -1141,7 +1243,7 @@ mod windows_impl {
                 }
             }
             Ok(ServiceRequest::FolderSizes(paths)) => {
-                ServiceResponse::FolderSizes(query_folder_sizes(state, &paths))
+                ServiceResponse::FolderSizes(folder_sizes_for_caller(pipe, state, &paths))
             }
             Err(error) => ServiceResponse::Error(error.to_string()),
         };

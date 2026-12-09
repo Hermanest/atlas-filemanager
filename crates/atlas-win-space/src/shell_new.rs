@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT,
-    KEY_READ, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT, KEY_READ,
+    REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,8 +170,8 @@ fn parse_shell_new_key(
     prog_id: Option<&str>,
 ) -> Option<ShellNewTemplate> {
     // Check payload kind in Windows Explorer precedence: FileName > Data > NullFile.
-    let kind = if let Some(file_name) = query_string_value(key, "FileName").filter(|s| !s.is_empty())
-    {
+    let kind =
+        if let Some(file_name) = query_string_value(key, "FileName").filter(|s| !s.is_empty()) {
         let resolved = resolve_template_file(&file_name)?;
         ShellNewKind::TemplateFile(resolved)
     } else if let Some(bytes) = query_data_bytes(key, "Data") {
@@ -286,25 +286,45 @@ pub fn create_from_template(dir: &Path, template: &ShellNewTemplate) -> io::Resu
 
     let mut target = dir.join(format!("{base}{ext}"));
     let mut n = 2u32;
-    while target.exists() {
+    loop {
+        if !target.exists() {
+            if let Err(err) = create_template_file(&target, template) {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    // The destination appeared after the existence check; choose
+                    // another name and retry (no-overwrite contract preserved).
+                    n += 1;
+                    target = dir.join(format!("{base} ({n}){ext}"));
+                    continue;
+                }
+                return Err(err);
+            }
+            return Ok(target);
+        }
         target = dir.join(format!("{base} ({n}){ext}"));
         n += 1;
     }
+}
 
+/// Create `template` at `target` exclusively (never truncating or overwriting an
+/// existing file) and copy through the resulting file handle.
+fn create_template_file(target: &Path, template: &ShellNewTemplate) -> io::Result<()> {
     match &template.kind {
         ShellNewKind::NullFile => {
-            std::fs::File::create_new(&target)?;
+            std::fs::File::create_new(target)?;
         }
         ShellNewKind::Data(bytes) => {
             use std::io::Write as _;
-            let mut f = std::fs::File::create_new(&target)?;
+            let mut f = std::fs::File::create_new(target)?;
             f.write_all(bytes)?;
         }
         ShellNewKind::TemplateFile(src) => {
-            std::fs::copy(src, &target)?;
+            use std::io::Write as _;
+            let mut f = std::fs::File::create_new(target)?;
+            let mut src_file = std::fs::File::open(src)?;
+            std::io::copy(&mut src_file, &mut f)?;
         }
     }
-    Ok(target)
+    Ok(())
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -461,7 +481,14 @@ fn expand_indirect_string(raw: &str) -> Option<String> {
     let func = func?;
     let src = wide(trimmed);
     let mut out = [0u16; 512];
-    let hr = unsafe { func(src.as_ptr(), out.as_mut_ptr(), out.len() as u32, std::ptr::null_mut()) };
+    let hr = unsafe {
+        func(
+            src.as_ptr(),
+            out.as_mut_ptr(),
+            out.len() as u32,
+            std::ptr::null_mut(),
+        )
+    };
     if hr < 0 {
         return None;
     }
@@ -476,7 +503,8 @@ mod tests {
 
     #[test]
     fn creates_null_data_and_template_files_with_unique_names() {
-        let root = std::env::temp_dir().join(format!("atlas-shell-new-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("atlas-shell-new-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
@@ -508,7 +536,10 @@ mod tests {
             kind: ShellNewKind::TemplateFile(src_template),
         };
         let p4 = create_from_template(&root, &file_tpl).unwrap();
-        assert_eq!(p4.file_name().unwrap(), "New Microsoft Excel Worksheet.xlsx");
+        assert_eq!(
+            p4.file_name().unwrap(),
+            "New Microsoft Excel Worksheet.xlsx"
+        );
         assert_eq!(std::fs::read(&p4).unwrap(), b"PK\x03\x04excel-template");
 
         let _ = std::fs::remove_dir_all(&root);
@@ -521,7 +552,10 @@ mod tests {
         assert!(
             templates.iter().any(|t| t.ext == ".txt"),
             "expected .txt in ShellNew templates, got: {:?}",
-            templates.iter().map(|t| (&t.ext, &t.label)).collect::<Vec<_>>()
+            templates
+                .iter()
+                .map(|t| (&t.ext, &t.label))
+                .collect::<Vec<_>>()
         );
     }
 }

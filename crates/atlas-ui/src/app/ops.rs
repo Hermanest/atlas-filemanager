@@ -487,20 +487,12 @@ impl App {
         } else {
             self.paste_symlinks_read(dest, None);
         }
+        // macOS reads the system clipboard exactly like ordinary Paste.
         #[cfg(not(any(windows, target_os = "linux")))]
-        if let Some(paths) = self
-            .state
-            .ops
-            .clipboard
-            .as_ref()
-            .filter(|c| c.remote_id.is_none())
-            .map(|c| c.paths.clone())
-        {
-            self.create_symlinks(dest, paths);
-        }
+        self.paste_symlinks_read(dest, None);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     pub(crate) fn paste_symlinks_read(
         &mut self,
         dest: PathBuf,

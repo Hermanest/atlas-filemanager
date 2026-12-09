@@ -101,7 +101,10 @@ fn scan_ws_discovery(timeout: Duration) -> Vec<DiscoveredHost> {
 /// original hostname casing (e.g. `http://WORKSTATION-PC:5357/...` -> `WORKSTATION-PC`).
 fn extract_xaddr_host(token: &str) -> Option<String> {
     let parsed = url::Url::parse(token).ok()?;
-    let lower_host = parsed.host_str()?.trim_matches(['[', ']']).trim_end_matches('.');
+    let lower_host = parsed
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.');
     if lower_host.is_empty() {
         return None;
     }
@@ -163,9 +166,7 @@ pub fn parse_wsd_probe_match(xml: &str, sender: IpAddr) -> Vec<DiscoveredHost> {
             .iter()
             .find(|h| h.parse::<IpAddr>().is_err())
             .cloned();
-        let ip_from_xaddrs = xaddrs_hosts
-            .iter()
-            .find_map(|h| h.parse::<IpAddr>().ok());
+        let ip_from_xaddrs = xaddrs_hosts.iter().find_map(|h| h.parse::<IpAddr>().ok());
         let chosen_ip = ip_from_xaddrs.unwrap_or(sender);
         if chosen_ip.is_loopback() {
             continue;
@@ -312,7 +313,7 @@ fn service_label_for_type(service_fqdn: &str) -> Option<&'static str> {
 }
 
 /// Parse an mDNS response packet, correlating PTR, SRV, and A/AAAA records.
-pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost> {
+pub fn parse_mdns_response(packet: &[u8], _sender: IpAddr) -> Vec<DiscoveredHost> {
     if packet.len() < 12 {
         return Vec::new();
     }
@@ -397,11 +398,15 @@ pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost>
         };
         let instance_lower = instance_fqdn.to_ascii_lowercase();
         let target_host = srvs.get(&instance_lower).cloned();
-        let resolved_ip = target_host
+        // Resolve the advertised SRV target; never substitute the responder's
+        // address, which may belong to a proxy. DNS-SD replies may omit the
+        // additional A record, so an unresolved service is left unresolved.
+        let Some(resolved_ip) = target_host
             .as_ref()
             .and_then(|t| addrs_v4.get(&t.to_ascii_lowercase()).copied())
-            .map(IpAddr::V4)
-            .or_else(|| (!sender.is_loopback()).then_some(sender));
+        else {
+            continue;
+        };
 
         let display_name = instance_fqdn
             .split('.')
@@ -413,14 +418,9 @@ pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost>
                     .as_deref()
                     .map(|h| h.strip_suffix(".local").unwrap_or(h).to_string())
             })
-            .unwrap_or_else(|| sender.to_string());
+            .unwrap_or_else(|| resolved_ip.to_string());
 
-        let host = match resolved_ip {
-            Some(IpAddr::V4(v4)) => v4.to_string(),
-            _ => target_host
-                .clone()
-                .unwrap_or_else(|| sender.to_string()),
-        };
+        let host = resolved_ip.to_string();
         if host.is_empty() || host == "127.0.0.1" || host == "::1" {
             continue;
         }
@@ -515,11 +515,7 @@ pub fn parse_avahi_browse_output(stdout: &str) -> Vec<DiscoveredHost> {
             continue;
         };
         let address = fields[7].trim();
-        if address.is_empty()
-            || address
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        {
+        if address.is_empty() || address.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
             continue;
         }
         let raw_name = unescape_avahi_field(fields[3].trim());
@@ -555,9 +551,7 @@ pub fn merge_discovered_hosts(hosts: Vec<DiscoveredHost>) -> Vec<DiscoveredHost>
         let host_key = item.host.trim().to_ascii_lowercase();
         if host_key.is_empty()
             || host_key == "localhost"
-            || host_key
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+            || host_key.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
         {
             continue;
         }
@@ -570,7 +564,11 @@ pub fn merge_discovered_hosts(hosts: Vec<DiscoveredHost>) -> Vec<DiscoveredHost>
                 existing.name = item.name;
             }
             for svc in item.services {
-                if !existing.services.iter().any(|s| s.eq_ignore_ascii_case(&svc)) {
+                if !existing
+                    .services
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&svc))
+                {
                     existing.services.push(svc);
                 }
             }
@@ -642,8 +640,8 @@ mod tests {
         // Offset 12: "_smb._tcp.local."
         let service_off = pkt.len() as u16;
         pkt.extend_from_slice(&[
-            4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a',
-            b'l', 0,
+            4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a', b'l',
+            0,
         ]);
         // PTR RR header: type=12, class=1, ttl=120
         pkt.extend_from_slice(&[0, 12, 0, 1, 0, 0, 0, 120]);
@@ -677,6 +675,53 @@ mod tests {
         assert_eq!(found[0].host, "192.168.1.99");
         assert_eq!(found[0].protocol, DiscoveryProtocol::Mdns);
         assert_eq!(found[0].services, vec!["SMB"]);
+    }
+
+    #[test]
+    fn mdns_proxy_without_a_record_is_left_unresolved() {
+        // PTR + SRV only (no A record): the responder is a proxy at .1 while
+        // the advertised target is homenas.local. The proxy must not be
+        // listed as the SMB endpoint.
+        fn build(include_a: bool) -> Vec<u8> {
+            let mut pkt = Vec::new();
+            let ar = if include_a { 2 } else { 1 };
+            pkt.extend_from_slice(&[0, 0, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, ar]);
+            let service_off = pkt.len() as u16;
+            pkt.extend_from_slice(&[
+                4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a',
+                b'l', 0,
+            ]);
+            pkt.extend_from_slice(&[0, 12, 0, 1, 0, 0, 0, 120]);
+            let ptr_rdata_len = (1 + 7 + 2) as u16;
+            pkt.extend_from_slice(&ptr_rdata_len.to_be_bytes());
+            let instance_off = pkt.len() as u16;
+            pkt.push(7);
+            pkt.extend_from_slice(b"HomeNAS");
+            pkt.extend_from_slice(&(0xC000 | service_off).to_be_bytes());
+            pkt.extend_from_slice(&(0xC000 | instance_off).to_be_bytes());
+            pkt.extend_from_slice(&[0, 33, 0, 1, 0, 0, 0, 120]);
+            let srv_target = [
+                7, b'h', b'o', b'm', b'e', b'n', b'a', b's', 5, b'l', b'o', b'c', b'a', b'l', 0,
+            ];
+            pkt.extend_from_slice(&((6 + srv_target.len()) as u16).to_be_bytes());
+            pkt.extend_from_slice(&[0, 0, 0, 0, 0x01, 0xBD]);
+            let target_off = pkt.len() as u16;
+            pkt.extend_from_slice(&srv_target);
+            if include_a {
+                pkt.extend_from_slice(&(0xC000 | target_off).to_be_bytes());
+                pkt.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 1, 99]);
+            }
+            pkt
+        }
+
+        let proxy = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
+        assert!(parse_mdns_response(&build(false), proxy).is_empty());
+
+        // With a matching A record for the advertised target, use that
+        // address rather than the proxy's.
+        let found = parse_mdns_response(&build(true), proxy);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].host, "192.168.1.99");
     }
 
     #[test]

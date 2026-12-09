@@ -5,6 +5,15 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Context menu: navigating flyout submenus (e.g. Tags) with the arrow keys now keeps the selected row scrolled into view, including wrap-around navigation, using the same scroll-to-selection behavior as the root list while preserving selection and flyout behavior.
+- Network discovery: mDNS services are now listed under the address their SRV target advertises, never the responding proxy's address; services without an address record are left unresolved instead of showing the wrong machine.
+- Folder sizes: totals come from the ledger of the volume a folder actually lives on (mount points included), stop being served while a volume's journal is being rebuilt, and are only returned for folders the signed-in user can inspect.
+- Network shares: listing a server's shares now enumerates every batch and grows its buffer when a server has many shares, so later shares are no longer missing from the Network view.
+- Windows: the Win+E helper now hears resume-from-sleep notifications and reinstalls its keyboard hook afterwards instead of staying unhooked.
+- New-file templates (ShellNew) are now created on a background worker, so creating a file in a slow network folder no longer freezes the window.
+
 ## [0.1.10] - 2026-12-05
 
 ### Fixed

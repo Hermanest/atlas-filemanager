@@ -40,10 +40,10 @@ use windows_sys::Win32::{
             AllowSetForegroundWindow, CallNextHookEx, CreateWindowExW, DefWindowProcW,
             DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW, PostMessageW,
             PostQuitMessage, RegisterClassExW, SetWindowsHookExW, TranslateMessage,
-            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, HWND_MESSAGE,
-            KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY,
-            WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION,
-            WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, KBDLLHOOKSTRUCT,
+            LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
+            WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -138,7 +138,9 @@ fn is_state_enabled(state: StartupTaskState) -> bool {
 
 fn find_helper_window() -> HWND {
     let class_name = wide(WINDOW_CLASS);
-    unsafe { FindWindowExW(HWND_MESSAGE, 0, class_name.as_ptr(), null()) }
+    // The helper window is a hidden top-level window (not message-only) so it
+    // receives system broadcasts such as WM_POWERBROADCAST.
+    unsafe { FindWindowExW(0, 0, class_name.as_ptr(), null()) }
 }
 
 fn spawn_helper_process() -> io::Result<()> {
@@ -408,21 +410,22 @@ unsafe extern "system" fn low_level_keyboard_proc(
 ) -> LRESULT {
     if code == HC_ACTION as i32 && lparam != 0 {
         let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        let injected =
-            (kb.flags & LLKHF_INJECTED) != 0 || kb.dwExtraInfo == ATLAS_MASK_EXTRA_INFO;
+        let injected = (kb.flags & LLKHF_INJECTED) != 0 || kb.dwExtraInfo == ATLAS_MASK_EXTRA_INFO;
         let msg = wparam as u32;
         if !injected {
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             if kb.vkCode == u32::from(VK_LWIN) {
                 if is_down {
-                    TRACKED_LWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                    TRACKED_LWIN_DOWN_MS
+                        .store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
                 } else if is_up {
                     TRACKED_LWIN_DOWN_MS.store(0, Ordering::Relaxed);
                 }
             } else if kb.vkCode == u32::from(VK_RWIN) {
                 if is_down {
-                    TRACKED_RWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                    TRACKED_RWIN_DOWN_MS
+                        .store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
                 } else if is_up {
                     TRACKED_RWIN_DOWN_MS.store(0, Ordering::Relaxed);
                 }
@@ -594,7 +597,7 @@ pub(super) fn run_helper(from_session: bool) {
 
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             class_name.as_ptr(),
             0,
@@ -602,7 +605,7 @@ pub(super) fn run_helper(from_session: bool) {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            0,
             0,
             hinstance,
             null(),
@@ -616,7 +619,8 @@ pub(super) fn run_helper(from_session: bool) {
     }
     HELPER_HWND.store(hwnd, Ordering::Relaxed);
 
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) };
+    let hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) };
     if hook == 0 {
         unsafe {
             DestroyWindow(hwnd);
