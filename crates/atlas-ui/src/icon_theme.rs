@@ -109,6 +109,15 @@ impl IconThemeIndex {
             .map(PathBuf::as_path)
     }
 
+    /// SVG path for an `icon_key`.
+    pub fn svg_for_key(&self, key: &str) -> Option<&Path> {
+        match key {
+            "/" => self.default_folder.as_deref(),
+            "" => self.default_file.as_deref(),
+            ext => self.svg_for_ext(ext),
+        }
+    }
+
     /// Build an index directly from `extension → absolute SVG path` mappings, e.g.
     /// the `theme_mappings.json` an extension (icon-manager) emits after
     /// downloading a VSCode icon theme. Extensions are lowercased to match

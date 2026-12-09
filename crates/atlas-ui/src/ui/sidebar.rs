@@ -209,10 +209,24 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
         0u8.hash(&mut hasher);
     }
 
+    // Drop-zone items retain the textures they were built with,
+    // so hash exactly what `drop_zone_preview` draws.
+    let tex_id = |tex: Option<Arc<gpui::RenderImage>>| tex.map(|tex| tex.id);
+    if !state.sidebar_drop_zone.is_empty() {
+        tex_id(app.icon_tex_for_entry(&FileKind::Dir, None)).hash(&mut hasher);
+    }
     for item in &state.sidebar_drop_zone {
         item.path.hash(&mut hasher);
         item.from_self.hash(&mut hasher);
+        tex_id(app.grid_thumbnail(&item.path)).hash(&mut hasher);
+        let extension = item
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase);
+        tex_id(app.icon_tex_for_entry(&FileKind::File, extension.as_deref())).hash(&mut hasher);
     }
+
     // HashSet iteration order is not stable; sort before hashing so a
     // selection update changes the fingerprint without causing false rebuilds.
     let mut selected: Vec<_> = app.dropzone_selection.selected.iter().collect();
@@ -784,11 +798,8 @@ fn atlas_launcher_content(
         ))
         .when(cfg!(any(windows, target_os = "linux")), |s| {
             #[cfg(windows)]
-            let (label_key, setting_id, active) = (
-                "settings_win_e",
-                "win-e",
-                app_entity.read(cx).win_e_enabled,
-            );
+            let (label_key, setting_id, active) =
+                ("settings_win_e", "win-e", app_entity.read(cx).win_e_enabled);
             #[cfg(target_os = "linux")]
             let (label_key, setting_id, active) = (
                 "settings_default_fm",
@@ -1498,17 +1509,15 @@ impl Render for SidebarPanel {
                     crate::ui::shell_context_menu::show_this_pc_properties();
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &SidebarOpenRecycleBin, _window, cx| {
-                    if let Some(app) = this.app.upgrade() {
-                        app.update(cx, |app, cx| {
-                            let tile = app.state.focused_tile;
-                            app.navigate_to(tile, Location::RecycleBin, NavKind::Push);
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
+            .on_action(cx.listener(|this, _: &SidebarOpenRecycleBin, _window, cx| {
+                if let Some(app) = this.app.upgrade() {
+                    app.update(cx, |app, cx| {
+                        let tile = app.state.focused_tile;
+                        app.navigate_to(tile, Location::RecycleBin, NavKind::Push);
+                        cx.notify();
+                    });
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &SidebarOpenRecycleBinNewTab, _window, cx| {
                     if let Some(app) = this.app.upgrade() {
@@ -5307,7 +5316,9 @@ fn scan_network_row(
         .gap(crate::ui::rem_px(8.))
         .items_center()
         .rounded(px(7.))
-        .when(!scanning, |s| s.cursor_pointer().hover(|h| h.bg(hover).text_color(fg)))
+        .when(!scanning, |s| {
+            s.cursor_pointer().hover(|h| h.bg(hover).text_color(fg))
+        })
         .text_color(muted)
         .child(
             RowInk::new(

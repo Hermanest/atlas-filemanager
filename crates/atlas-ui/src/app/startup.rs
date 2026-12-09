@@ -291,7 +291,7 @@ impl App {
                     let _ = this.update(cx, |app, cx| {
                         if app.icon_theme.is_none() {
                             app.icon_theme = Some(theme);
-                            app.icon_cache.clear();
+                            app.reset_icon_cache();
                             app.relist_panes(|_| true);
                             cx.notify();
                         }

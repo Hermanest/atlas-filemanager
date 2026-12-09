@@ -187,6 +187,37 @@ impl DetailsRowRing {
         s.dimmed = dimmed;
     }
 
+    /// Swap in the row's current icon without reshaping. Icons resolve through
+    /// caches that change independently of the row identity, so they are not part of `shape_key`.
+    pub fn refresh_icon(
+        &mut self,
+        row: usize,
+        shape_key: u64,
+        icon_tex: Option<&Arc<gpui::RenderImage>>,
+        fallback_icon_path: Option<&'static str>,
+    ) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let ix = self.index(row);
+        let Some(s) = self.slots[ix].as_mut() else {
+            return;
+        };
+        if s.row != row || s.shape_key != shape_key {
+            return;
+        }
+        let same_tex = match (&s.icon_tex, icon_tex) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_tex {
+            crate::perf::count("details.ring.icon_refresh");
+            s.icon_tex = icon_tex.cloned();
+        }
+        s.fallback_icon_path = fallback_icon_path;
+    }
+
     pub fn get(&self, row: usize) -> Option<&DetailsRowSlot> {
         if self.slots.is_empty() {
             return None;
@@ -322,6 +353,45 @@ mod tests {
         let _ = ring.sync_row(3, 10, || slot(3, 10)); // hit
         let _ = ring.sync_row(3, 11, || slot(3, 11)); // miss
         assert_eq!(ring.get(3).map(|s| s.shape_key), Some(11));
+    }
+
+    #[test]
+    fn cached_slot_picks_up_new_icon_without_reshaping() {
+        let tex = |v: u8| {
+            let buf = image::RgbaImage::from_raw(1, 1, vec![v, v, v, 255]).expect("1x1");
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)]))
+        };
+        let (old_icon, new_icon) = (tex(1), tex(2));
+        let mut ring = DetailsRowRing::default();
+        ring.ensure_capacity(8);
+        let mut filled = 0;
+        let mut sync = |ring: &mut DetailsRowRing, icon: &Arc<gpui::RenderImage>| {
+            let _ = ring.sync_row(3, 10, || {
+                filled += 1;
+                DetailsRowSlot {
+                    icon_tex: Some(icon.clone()),
+                    ..slot(3, 10)
+                }
+            });
+            ring.refresh_icon(3, 10, Some(icon), None);
+        };
+        sync(&mut ring, &old_icon);
+        // Same row identity, new icon (theme switch / raster landed): the
+        // slot is a hit, yet the painted icon must follow the current one.
+        sync(&mut ring, &new_icon);
+        assert_eq!(filled, 1, "icon change must not force a reshape");
+        let painted = ring.get(3).and_then(|s| s.icon_tex.clone()).expect("icon");
+        assert!(Arc::ptr_eq(&painted, &new_icon));
+
+        // Losing the texture falls back to the built-in icon path.
+        ring.refresh_icon(3, 10, None, Some("icons/file.svg"));
+        let s = ring.get(3).expect("slot");
+        assert!(s.icon_tex.is_none());
+        assert_eq!(s.fallback_icon_path, Some("icons/file.svg"));
+
+        // A stale row identity is never touched.
+        ring.refresh_icon(3, 11, Some(&old_icon), None);
+        assert!(ring.get(3).expect("slot").icon_tex.is_none());
     }
 
     #[test]

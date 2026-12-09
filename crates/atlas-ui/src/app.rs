@@ -191,14 +191,8 @@ pub struct App {
     pub(crate) light_surfaces: bool,
     /// Dedicated channel for icon rasterisation results. Uses `Arc<RenderImage>` directly
     /// so GPUI types never enter atlas-model's `BgResult` enum.
-    pub(crate) icon_tx: flume::Sender<(
-        String,
-        Option<std::sync::Arc<crate::icon_theme::MultiResIcon>>,
-    )>,
-    pub(crate) icon_rx: flume::Receiver<(
-        String,
-        Option<std::sync::Arc<crate::icon_theme::MultiResIcon>>,
-    )>,
+    pub(crate) icon_tx: flume::Sender<icon_loader::IconResult>,
+    pub(crate) icon_rx: flume::Receiver<icon_loader::IconResult>,
     /// Cached `FilePanel` entities keyed by pane `TileId`. Reusing entities across
     /// `rebuild_dock_center` calls keeps gpui animation state alive on existing panes
     /// so they don't flash when a new split or close restructures the layout.
