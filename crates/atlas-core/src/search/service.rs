@@ -8,7 +8,9 @@ pub const PIPE_PATH: &str = r"\\.\pipe\AtlasSearchService-v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ServiceRequest {
-    Hello { protocol: u32 },
+    Hello {
+        protocol: u32,
+    },
     Search(SearchQuery),
     Status,
     /// Query recursive byte totals for a batch of directory paths.
@@ -17,7 +19,10 @@ pub enum ServiceRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ServiceResponse {
-    Hello { protocol: u32, schema: u32 },
+    Hello {
+        protocol: u32,
+        schema: u32,
+    },
     Search(SearchBatch),
     Status(Vec<SearchProgress>),
     /// 1:1 recursive byte totals for `ServiceRequest::FolderSizes`.

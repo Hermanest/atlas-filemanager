@@ -266,10 +266,11 @@ pub fn run_with_options(
     // the GPU device comes up.
     atlas_core::fs::mounts::warm_drives(crate::ui_wake::wake);
     atlas_core::fs::paths::warm_wsl_roots(crate::ui_wake::wake);
-    let liquid_glass = crate::app::liquid_glass::LiquidGlassCache::start_prewarm(crate::ui_wake::wake);
+    let liquid_glass =
+        crate::app::liquid_glass::LiquidGlassCache::start_prewarm(crate::ui_wake::wake);
     let shared_liquid_glass = liquid_glass.clone();
-    let preload_session = initial_paths.is_empty()
-        && std::env::var_os("ATLAS_TAB_TRANSFER_TOKEN").is_none();
+    let preload_session =
+        initial_paths.is_empty() && std::env::var_os("ATLAS_TAB_TRANSFER_TOKEN").is_none();
     let startup_io = std::thread::Builder::new()
         .name("atlas-startup-io".into())
         // Build rust-i18n's translation table on a fresh 4 MiB stack so it

@@ -41,9 +41,13 @@ struct GitHubRelease {
 
 #[cfg(any(not(windows), test))]
 fn is_newer(current: &str, candidate: &str) -> Result<bool> {
-    let current = semver::Version::parse(current.trim_start_matches('v'))?;
-    let candidate = semver::Version::parse(candidate.trim_start_matches('v'))?;
-    Ok(candidate > current)
+    // Build metadata has no precedence in SemVer, but `semver::Version`'s `Ord` compares it.
+    let parse = |v: &str| -> Result<semver::Version> {
+        let mut v = semver::Version::parse(v.trim_start_matches('v'))?;
+        v.build = semver::BuildMetadata::EMPTY;
+        Ok(v)
+    };
+    Ok(parse(candidate)? > parse(current)?)
 }
 
 #[cfg(windows)]

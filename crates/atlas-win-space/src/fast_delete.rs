@@ -30,10 +30,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows_sys::Win32::Storage::FileSystem::{
-    DeleteFileW, FindClose, FindFirstFileExW, FindNextFileW, GetDriveTypeW, GetFileAttributesW,
-    GetVolumeInformationW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FIND_FIRST_EX_LARGE_FETCH, FindExInfoBasic, FindExSearchNameMatch, INVALID_FILE_ATTRIBUTES,
+    DeleteFileW, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, GetDriveTypeW, GetFileAttributesW, GetVolumeInformationW, MoveFileExW,
+    RemoveDirectoryW, SetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, INVALID_FILE_ATTRIBUTES,
     WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -257,10 +257,8 @@ pub fn delete_permanent_parallel(
 
     let next_idx = AtomicUsize::new(0);
     let done_count = AtomicU64::new(0);
-    let root_failed_atomic: Vec<AtomicBool> = failed_roots
-        .iter()
-        .map(|&f| AtomicBool::new(f))
-        .collect();
+    let root_failed_atomic: Vec<AtomicBool> =
+        failed_roots.iter().map(|&f| AtomicBool::new(f)).collect();
     let progress_cb = Mutex::new(&mut on_progress);
 
     if !files.is_empty() {
@@ -316,11 +314,7 @@ pub fn delete_permanent_parallel(
     }
 
     // Remove directories deepest-first so children are always removed before parents.
-    dirs.sort_unstable_by(|a, b| {
-        b.0.as_os_str()
-            .len()
-            .cmp(&a.0.as_os_str().len())
-    });
+    dirs.sort_unstable_by(|a, b| b.0.as_os_str().len().cmp(&a.0.as_os_str().len()));
     for (dir, root_idx) in &dirs {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -429,7 +423,10 @@ fn is_fixed_ntfs_volume(root: &str) -> bool {
     if ok == 0 {
         return false;
     }
-    let len = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
     String::from_utf16_lossy(&fs_name[..len]).eq_ignore_ascii_case("NTFS")
 }
 
@@ -517,14 +514,20 @@ fn notify_recycle_bin_updated(bin_dirs: &[PathBuf]) {
     for dir in bin_dirs {
         let w = super::wide(dir.as_os_str());
         unsafe {
-            SHChangeNotify(SHCNE_UPDATEDIR as i32, SHCNF_PATHW, w.as_ptr().cast(), null());
+            SHChangeNotify(
+                SHCNE_UPDATEDIR as i32,
+                SHCNF_PATHW,
+                w.as_ptr().cast(),
+                null(),
+            );
         }
     }
     // Dynamically invoke SHUpdateRecycleBinIcon in shell32.dll so the desktop icon refreshes.
     let shell32 = super::wide(OsStr::new("shell32.dll"));
     let module = unsafe { LoadLibraryW(shell32.as_ptr()) };
     if module != 0 {
-        if let Some(proc) = unsafe { GetProcAddress(module, c"SHUpdateRecycleBinIcon".as_ptr().cast()) }
+        if let Some(proc) =
+            unsafe { GetProcAddress(module, c"SHUpdateRecycleBinIcon".as_ptr().cast()) }
         {
             let func: unsafe extern "system" fn() -> i32 = unsafe { std::mem::transmute(proc) };
             let _ = unsafe { func() };

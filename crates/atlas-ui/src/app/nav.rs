@@ -118,10 +118,7 @@ impl App {
         tab_id: TileId,
     ) -> std::collections::HashMap<
         Location,
-        (
-            std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
-            bool,
-        ),
+        (std::sync::Arc<[atlas_model::file_entry::FileEntry]>, bool),
     > {
         let mut loaded = std::collections::HashMap::new();
         if let Some(ts) = self.state.tab_states.get(&tab_id) {
@@ -195,10 +192,7 @@ impl App {
         snapshot: atlas_model::tab::MillerSnapshot,
         reusable: &std::collections::HashMap<
             Location,
-            (
-                std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
-                bool,
-            ),
+            (std::sync::Arc<[atlas_model::file_entry::FileEntry]>, bool),
         >,
     ) {
         if snapshot.columns.is_empty() {
@@ -216,7 +210,13 @@ impl App {
             .state
             .tab_states
             .get(&tab_id)
-            .map(|ts| ts.miller.columns.iter().map(|c| c.location.clone()).collect())
+            .map(|ts| {
+                ts.miller
+                    .columns
+                    .iter()
+                    .map(|c| c.location.clone())
+                    .collect()
+            })
             .unwrap_or_default();
 
         let mut new_columns = Vec::with_capacity(snapshot.columns.len());
@@ -268,10 +268,7 @@ impl App {
             *ci < new_len && prev_locations.get(*ci) == new_locations.get(*ci)
         });
         for (ci, pos) in scroll_positions {
-            let scroll = self
-                .miller_scroll_handles
-                .entry((tab_id, ci))
-                .or_default();
+            let scroll = self.miller_scroll_handles.entry((tab_id, ci)).or_default();
             scroll.scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
         }
         for loc in to_load {
@@ -908,11 +905,20 @@ mod folder_left_behind_tests {
         let child = parent.join("docs");
         let dir = |p: &std::path::Path| Location::Directory(p.to_path_buf());
 
-        assert_eq!(folder_left_behind(&dir(&child), &dir(&parent)), Some(child.clone()));
+        assert_eq!(
+            folder_left_behind(&dir(&child), &dir(&parent)),
+            Some(child.clone())
+        );
         // Back to an unrelated folder, or into a subfolder - nothing to select.
-        assert_eq!(folder_left_behind(&dir(&child), &dir(&std::env::temp_dir())), None);
+        assert_eq!(
+            folder_left_behind(&dir(&child), &dir(&std::env::temp_dir())),
+            None
+        );
         assert_eq!(folder_left_behind(&dir(&parent), &dir(&child)), None);
-        assert_eq!(folder_left_behind(&Location::RecycleBin, &dir(&parent)), None);
+        assert_eq!(
+            folder_left_behind(&Location::RecycleBin, &dir(&parent)),
+            None
+        );
     }
 }
 

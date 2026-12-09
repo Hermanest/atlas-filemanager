@@ -2,8 +2,8 @@ use crate::app::App;
 use atlas_model::clamp::ClampLenient;
 use atlas_model::pane::TabId;
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Entity, Hsla, MouseButton, Pixels, SharedString, TextRun, Window};
 use gpui::ColorExt as _;
+use gpui::{div, px, AnyElement, Entity, Hsla, MouseButton, Pixels, SharedString, TextRun, Window};
 use gpui_component::{input::InputState, ActiveTheme};
 use std::path::Path;
 

@@ -590,7 +590,10 @@ mod goto_query_tests {
         snapshot.publish(vec![entry("home/Downloads")], false);
         snapshot.prepare("down", root, false, false);
         assert!(snapshot.is_pending());
-        assert_eq!(snapshot.shown().unwrap().0[0].path, Path::new("home/Downloads"));
+        assert_eq!(
+            snapshot.shown().unwrap().0[0].path,
+            Path::new("home/Downloads")
+        );
         // Typing again before an answer keeps the last published page.
         snapshot.prepare("downl", root, false, false);
         assert_eq!(snapshot.shown().unwrap().0.len(), 1);

@@ -937,7 +937,9 @@ impl App {
                                 ts.miller
                                     .columns
                                     .iter()
-                                    .filter(|c| c.load_state == atlas_model::tab::LoadState::Loading)
+                                    .filter(|c| {
+                                        c.load_state == atlas_model::tab::LoadState::Loading
+                                    })
                                     .map(|c| c.location.clone())
                                     .collect()
                             })

@@ -1853,11 +1853,13 @@ impl App {
                 self.maybe_request_file_icon(&file);
                 self.file_icon(&file).texture_for_size(icon_px)
             });
-            let icon = effective_loc.as_ref().map_or(AtlasIcon::Folder, |loc| match loc {
-                Location::RecycleBin => AtlasIcon::Trash,
-                Location::Remote { .. } => AtlasIcon::Cloud,
-                _ => AtlasIcon::Folder,
-            });
+            let icon = effective_loc
+                .as_ref()
+                .map_or(AtlasIcon::Folder, |loc| match loc {
+                    Location::RecycleBin => AtlasIcon::Trash,
+                    Location::Remote { .. } => AtlasIcon::Cloud,
+                    _ => AtlasIcon::Folder,
+                });
 
             tab_items.push(crate::ui::views::tabs_bar_element::TabBarItem {
                 pane_id: *pane_id,

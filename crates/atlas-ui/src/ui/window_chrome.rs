@@ -59,7 +59,10 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         {
-            matches!(window.window_decorations(), gpui::Decorations::Client { .. })
+            matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
         }
         #[cfg(not(target_os = "linux"))]
         {

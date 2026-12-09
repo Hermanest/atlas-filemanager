@@ -199,9 +199,8 @@ fn index_tree(
     inject_folder(root.to_path_buf(), home, seen, injector);
     let mut pending = VecDeque::from([(root.to_path_buf(), 0_usize)]);
     #[cfg(windows)]
-    let mut visited_link_targets: HashSet<PathBuf> = std::fs::canonicalize(root)
-        .into_iter()
-        .collect();
+    let mut visited_link_targets: HashSet<PathBuf> =
+        std::fs::canonicalize(root).into_iter().collect();
     while let Some((directory, depth)) = pending.pop_front() {
         if depth >= max_depth || seen.len() >= limit {
             continue;
@@ -245,9 +244,7 @@ fn index_tree(
                 };
                 let current = canonical_directory
                     .get_or_insert_with(|| std::fs::canonicalize(&directory).ok());
-                if current
-                    .as_ref()
-                    .is_some_and(|dir| dir.starts_with(&target))
+                if current.as_ref().is_some_and(|dir| dir.starts_with(&target))
                     || !visited_link_targets.insert(target)
                 {
                     continue;

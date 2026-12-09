@@ -184,21 +184,21 @@ pub(crate) fn apply_icon_results(
     results: impl IntoIterator<Item = IconResult>,
 ) -> bool {
     let mut changed = false;
-    
+
     for (key, svg_path, result) in results {
         if theme.and_then(|theme| theme.svg_for_key(&key)) != Some(svg_path.as_path()) {
             continue;
         }
-        
+
         let state = match result {
             Some(tex) => IconState::Ready(tex),
             None => IconState::Missing,
         };
-        
+
         cache.insert(key, state);
         changed = true;
     }
-    
+
     changed
 }
 

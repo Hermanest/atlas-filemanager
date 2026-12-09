@@ -73,3 +73,24 @@ jobs:
           # test-thread stack in debug builds. Match Atlas's 16 MiB UI stack.
           RUST_MIN_STACK: '16777216'
         run: cargo test --workspace --locked --no-fail-fast
+
+  # Experimental: tells us how far the workspace is from building on macOS.
+  # Non-blocking until the port is real.
+  macos-check:
+    name: macos (experimental)
+    runs-on: macos-14
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+
+      - name: Rust dependency cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check
+        run: cargo check --workspace --locked
