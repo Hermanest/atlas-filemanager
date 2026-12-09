@@ -1,10 +1,41 @@
 use std::path::Path;
 
-use atlas_model::preview_cache::PreviewResult;
+use atlas_model::preview_cache::{ImageData, PreviewResult};
+use atlas_model::previewer::{PreviewFuture, Previewer};
 
-use super::image::decode_cover;
+pub(super) struct AudioPreviewer;
 
-pub(super) fn preview_audio(path: &Path) -> PreviewResult {
+impl Previewer for AudioPreviewer {
+    fn id(&self) -> &'static str {
+        "audio"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &[
+            "mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "aiff", "wv", "ape",
+        ]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(super::decode_blocking(path, preview_audio))
+    }
+
+    fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {
+        extract_audio_thumbnail(path, max_edge)
+    }
+
+    fn preview_bytes(&self, bytes: &[u8], _ext: &str) -> Option<PreviewResult> {
+        Some(PreviewResult::Binary {
+            size: bytes.len() as u64,
+        })
+    }
+
+    fn supports_thumbnail(&self) -> bool {
+        true
+    }
+}
+
+fn preview_audio(path: &Path) -> PreviewResult {
     if super::is_cloud_placeholder(path) {
         return super::offline_preview();
     }
@@ -49,7 +80,7 @@ pub(super) fn preview_audio(path: &Path) -> PreviewResult {
     }
 }
 
-pub fn extract_audio_thumbnail(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)> {
+fn extract_audio_thumbnail(path: &Path, max_edge: u32) -> Option<ImageData> {
     if super::is_cloud_placeholder(path) {
         return None;
     }
@@ -61,7 +92,11 @@ pub fn extract_audio_thumbnail(path: &Path, max_edge: u32) -> Option<(Vec<u8>, u
                 if let Ok(img) = image::load_from_memory(pic.data()) {
                     let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
                     let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                    return Some((thumb.into_raw(), w, h));
+                    return Some(ImageData {
+                        rgba: thumb.into_raw(),
+                        width: w,
+                        height: h,
+                    });
                 }
             }
         }
@@ -85,14 +120,32 @@ pub fn extract_audio_thumbnail(path: &Path, max_edge: u32) -> Option<(Vec<u8>, u
             if let Ok(img) = image::open(&candidate) {
                 let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
                 let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                return Some((thumb.into_raw(), w, h));
+                return Some(ImageData {
+                    rgba: thumb.into_raw(),
+                    width: w,
+                    height: h,
+                });
             }
         }
     }
     None
 }
 
-fn find_folder_cover(path: &Path) -> Option<atlas_model::preview_cache::ImageData> {
+fn decode_cover(data: &[u8]) -> Option<ImageData> {
+    let img = image::load_from_memory(data).ok()?.thumbnail(
+        super::MAX_MULTI_THUMBNAIL_EDGE,
+        super::MAX_MULTI_THUMBNAIL_EDGE,
+    );
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(ImageData {
+        rgba: rgba.into_raw(),
+        width: width as usize,
+        height: height as usize,
+    })
+}
+
+fn find_folder_cover(path: &Path) -> Option<ImageData> {
     let parent = path.parent()?;
     for name in &[
         "cover.jpg",
@@ -115,7 +168,7 @@ fn find_folder_cover(path: &Path) -> Option<atlas_model::preview_cache::ImageDat
                     )
                     .to_rgba8();
                 let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                return Some(atlas_model::preview_cache::ImageData {
+                return Some(ImageData {
                     rgba: thumb.into_raw(),
                     width: w,
                     height: h,
@@ -143,7 +196,11 @@ mod tests {
 
         let thumb = extract_audio_thumbnail(&audio_path, 32);
         assert!(thumb.is_some());
-        let (rgba, w, h) = thumb.unwrap();
+        let ImageData {
+            rgba,
+            width: w,
+            height: h,
+        } = thumb.unwrap();
         assert_eq!(w, 32);
         assert_eq!(h, 32);
         assert_eq!(rgba.len(), 32 * 32 * 4);

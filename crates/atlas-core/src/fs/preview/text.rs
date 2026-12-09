@@ -1,8 +1,37 @@
 use std::path::Path;
 
 use atlas_model::preview_cache::PreviewResult;
+use atlas_model::previewer::{PreviewFuture, Previewer};
 
-pub(super) async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
+use super::syntax::highlight_text;
+
+pub(super) struct FallbackPreviewer;
+
+impl Previewer for FallbackPreviewer {
+    fn id(&self) -> &'static str {
+        "fallback"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(async move {
+            if crate::fs::archive::is_archive_path(path) {
+                super::decode_blocking(path, super::archive::preview_archive_listing).await
+            } else {
+                preview_text(path, &super::syntax_key(path)).await
+            }
+        })
+    }
+
+    fn preview_bytes(&self, bytes: &[u8], ext: &str) -> Option<PreviewResult> {
+        Some(preview_text_bytes(bytes.to_vec(), ext))
+    }
+}
+
+async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
         Err(e) => return PreviewResult::Error(e.to_string()),
@@ -55,43 +84,22 @@ pub(super) async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
     }
 }
 
-/// Syntax-highlighted spans resolved by file extension using the zero-dependency syntax lexer.
-pub(crate) fn highlight_text(text: &str, ext: &str) -> Vec<([u8; 4], String)> {
-    let mut result = Vec::new();
-    let lines = super::syntax::tokenize_document(text, ext);
-    for line in lines.into_iter().take(2000) {
-        for (kind, tok) in line {
-            if tok.is_empty() {
-                continue;
-            }
-            let color = match kind {
-                super::syntax::TokenKind::Keyword => [0x56, 0x9c, 0xd6, 0xff], // Blue/Cyan
-                super::syntax::TokenKind::Type => [0x4e, 0xc9, 0xb0, 0xff],    // Teal
-                super::syntax::TokenKind::String => [0xce, 0x91, 0x78, 0xff],  // Green/Tan
-                super::syntax::TokenKind::Number => [0xb5, 0xce, 0xa8, 0xff],  // Light Green/Gold
-                super::syntax::TokenKind::Comment => [0x6a, 0x99, 0x55, 0xff], // Green/Muted
-                super::syntax::TokenKind::Preprocessor => [0xc5, 0x86, 0xc0, 0xff], // Magenta
-                super::syntax::TokenKind::Symbol => [0xd4, 0xd4, 0xd4, 0xff],  // Subtle
-                super::syntax::TokenKind::DiffAdd => [0x34, 0xc7, 0x59, 0xff],
-                super::syntax::TokenKind::DiffRemove => [0xff, 0x3b, 0x30, 0xff],
-                super::syntax::TokenKind::DiffHeader => [0x00, 0x7a, 0xff, 0xff],
-                super::syntax::TokenKind::LogError => [0xff, 0x3b, 0x30, 0xff],
-                super::syntax::TokenKind::LogWarn => [0xff, 0x9f, 0x0a, 0xff],
-                super::syntax::TokenKind::LogInfo => [0x62, 0x62, 0x68, 0xff],
-                _ => [0xd4, 0xd4, 0xd4, 0xff],
-            };
-            result.push((color, tok.to_string()));
-        }
-        result.push(([0, 0, 0, 0], "\n".to_string()));
+fn preview_text_bytes(bytes: Vec<u8>, ext: &str) -> PreviewResult {
+    if bytes.len() > super::MAX_TEXT_BYTES {
+        return PreviewResult::Binary {
+            size: bytes.len() as u64,
+        };
     }
-    result
+    match String::from_utf8(bytes) {
+        Ok(text) => {
+            let lines = highlight_text(&text, ext);
+            PreviewResult::Text { lines, text }
+        }
+        Err(e) => PreviewResult::Binary {
+            size: e.into_bytes().len() as u64,
+        },
+    }
 }
-
-/// Syntax-highlighted spans resolved by language token.
-pub(crate) fn highlight_code(text: &str, lang: &str) -> Vec<([u8; 4], String)> {
-    highlight_text(text, lang)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

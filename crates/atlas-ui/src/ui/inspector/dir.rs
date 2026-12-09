@@ -15,16 +15,15 @@ impl App {
             if self.thumb_textures.contains_key(path) {
                 continue;
             }
-            let is_image = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| atlas_model::preview_cache::is_image_ext(&e.to_ascii_lowercase()));
+            let core_thumbnail = atlas_core::fs::preview::registry()
+                .for_path(path)
+                .supports_thumbnail();
             #[cfg(target_os = "windows")]
-            if !is_image {
+            if !core_thumbnail {
                 self.request_shell_thumbnail(path);
                 continue;
             }
-            let _ = is_image;
+            let _ = core_thumbnail;
             self.request_thumbnail(path);
         }
     }
@@ -302,8 +301,8 @@ impl crate::ui::dir_ring::RingSource for DirRingSource {
 
 pub(in crate::ui::inspector) fn is_ring_media(extension: Option<&str>) -> bool {
     extension.is_some_and(|ext| {
-        let ext = ext.to_ascii_lowercase();
-        atlas_model::preview_cache::is_image_ext(&ext)
-            || atlas_model::preview_cache::is_video_ext(&ext)
+        atlas_core::fs::preview::registry()
+            .for_ext_ignore_case(ext)
+            .supports_static_preview()
     })
 }

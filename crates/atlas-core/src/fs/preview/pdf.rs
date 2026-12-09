@@ -5,8 +5,35 @@ use std::path::Path;
 use std::process::Command;
 
 use atlas_model::preview_cache::PreviewResult;
+use atlas_model::previewer::{PreviewFuture, Previewer};
 
 use super::MAX_PDF_PREVIEW_EDGE;
+
+pub(super) struct PdfPreviewer;
+
+impl Previewer for PdfPreviewer {
+    fn id(&self) -> &'static str {
+        "pdf"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["pdf"]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(super::decode_blocking(path, preview_pdf_public))
+    }
+
+    fn preview_bytes(&self, bytes: &[u8], _ext: &str) -> Option<PreviewResult> {
+        Some(PreviewResult::Binary {
+            size: bytes.len() as u64,
+        })
+    }
+
+    fn renders_via_temp_files(&self) -> bool {
+        true
+    }
+}
 
 pub fn preview_pdf_public(path: &Path) -> PreviewResult {
     // Windows ships a PDF renderer (Windows.Data.Pdf); use it so PDF preview

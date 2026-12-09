@@ -609,37 +609,8 @@ fn thumb_ready(path: PathBuf, thumb: Option<(Vec<u8>, usize, usize)>) -> BgResul
 /// Decode `path` and box-resize so its longest edge is `max_edge`, returning packed
 /// RGBA8. Returns an empty vec on any failure (cached as a permanent miss).
 fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
-    if atlas_core::fs::preview::is_cloud_placeholder(path) {
-        return thumb_ready(path.to_path_buf(), None);
-    }
-    if let Ok(meta) = std::fs::metadata(path) {
-        if meta.len() == 0 {
-            return thumb_ready(path.to_path_buf(), None);
-        }
-    }
+    let thumb = atlas_core::fs::preview::thumbnail(path, max_edge)
+        .map(|thumb| (thumb.rgba, thumb.width, thumb.height));
 
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let result = if atlas_model::preview_cache::is_audio_ext(&ext) {
-        atlas_core::fs::preview::extract_audio_thumbnail(path, max_edge)
-    } else if ext == "svg" {
-        atlas_core::fs::preview::decode_svg(path, max_edge)
-    } else if atlas_model::preview_cache::is_model_ext(&ext) {
-        atlas_core::fs::preview::model_thumbnail(path, max_edge)
-    } else {
-        image::open(path).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
-    };
-
-    #[cfg(target_os = "linux")]
-    let result = result.or_else(|| atlas_core::fs::preview::freedesktop_thumbnail(path, max_edge));
-
-    thumb_ready(path.to_path_buf(), result)
+    thumb_ready(path.to_path_buf(), thumb)
 }

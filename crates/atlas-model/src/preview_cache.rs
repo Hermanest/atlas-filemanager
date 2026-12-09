@@ -125,51 +125,10 @@ pub enum MarkdownBlock {
     Rule,
 }
 
-pub fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff" | "tif" | "svg"
-    )
-}
-
-/// 3D model formats previewed by the built-in software renderer.
-pub fn is_model_ext(ext: &str) -> bool {
-    matches!(ext, "glb" | "gltf" | "fbx" | "obj" | "stl")
-}
-
-pub fn is_audio_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "mp3" | "flac" | "m4a" | "ogg" | "opus" | "wav" | "aac" | "aiff" | "wv" | "ape"
-    )
-}
-
-pub fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "mp4"
-            | "mkv"
-            | "mov"
-            | "webm"
-            | "avi"
-            | "flv"
-            | "wmv"
-            | "m4v"
-            | "mpeg"
-            | "mpg"
-            | "3gp"
-            | "ts"
-            | "mts"
-            | "m2ts"
-            | "vob"
-            | "asf"
-    )
-}
-
 /// Framework-neutral decoded image: tightly-packed RGBA8 plus dimensions. The UI
 /// layer uploads this to a GPU texture and caches the handle on its own side, so
 /// `state` never holds a renderer texture handle.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ImageData {
     pub rgba: Vec<u8>,
     pub width: usize,

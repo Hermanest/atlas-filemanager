@@ -601,8 +601,9 @@ mod tests {
 fn is_thumbnailable(entry: &FileEntry) -> bool {
     matches!(entry.kind(), FileKind::File)
         && entry.extension().as_deref().is_some_and(|e| {
-            atlas_model::preview_cache::is_image_ext(e)
-                || atlas_model::preview_cache::is_audio_ext(e)
+            atlas_core::fs::preview::registry()
+                .for_ext(e)
+                .supports_thumbnail()
         })
 }
 

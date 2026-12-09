@@ -9,7 +9,36 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use atlas_model::preview_cache::PreviewResult;
+use atlas_model::preview_cache::{ImageData, PreviewResult};
+use atlas_model::previewer::{PreviewFuture, Previewer};
+
+pub(super) struct ModelPreviewer;
+
+impl Previewer for ModelPreviewer {
+    fn id(&self) -> &'static str {
+        "model3d"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["glb", "gltf", "fbx", "obj", "stl"]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(super::decode_blocking(path, preview_model))
+    }
+
+    fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {
+        model_thumbnail(path, max_edge)
+    }
+
+    fn supports_static_preview(&self) -> bool {
+        true
+    }
+
+    fn supports_thumbnail(&self) -> bool {
+        true
+    }
+}
 
 /// Models larger than this are not parsed for previews.
 const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
@@ -29,16 +58,16 @@ impl Mesh {
     }
 }
 
-pub(crate) fn is_model_ext(ext: &str) -> bool {
-    atlas_model::preview_cache::is_model_ext(ext)
-}
-
 /// Inspector preview: a rendered still plus mesh statistics.
-pub(crate) fn preview_model(path: &Path) -> PreviewResult {
+fn preview_model(path: &Path) -> PreviewResult {
     let ext = extension(path);
     match load_mesh(path, &ext) {
         Ok(mesh) => {
-            let (rgba, width, height) = render(&mesh, 1024);
+            let ImageData {
+                rgba,
+                width,
+                height,
+            } = render(&mesh, 1024);
             PreviewResult::Image {
                 rgba,
                 width,
@@ -57,7 +86,7 @@ pub(crate) fn preview_model(path: &Path) -> PreviewResult {
 }
 
 /// Grid/multi-selection thumbnail.
-pub fn model_thumbnail(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)> {
+fn model_thumbnail(path: &Path, max_edge: u32) -> Option<ImageData> {
     let mesh = load_mesh(path, &extension(path)).ok()?;
     Some(render(&mesh, max_edge.clamp(64, 1024) as usize))
 }
@@ -631,7 +660,7 @@ fn parse_stl(bytes: &[u8]) -> Mesh {
 // ── Rasterizer ───────────────────────────────────────────────────────────────
 
 /// Flat-shaded three-quarter view, 2x supersampled, transparent background.
-fn render(mesh: &Mesh, edge: usize) -> (Vec<u8>, usize, usize) {
+fn render(mesh: &Mesh, edge: usize) -> ImageData {
     const SS: usize = 2;
     let size = edge * SS;
     let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -748,7 +777,12 @@ fn render(mesh: &Mesh, edge: usize) -> (Vec<u8>, usize, usize) {
             rgba[at + 3] = (covered * 255 / (SS * SS) as u32) as u8;
         }
     }
-    (rgba, edge, edge)
+
+    ImageData {
+        rgba,
+        width: edge,
+        height: edge,
+    }
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -807,7 +841,11 @@ mod tests {
     fn obj_cube_renders_an_opaque_centered_silhouette() {
         let mesh = parse_obj(&cube_obj());
         assert_eq!(mesh.triangles.len(), 12);
-        let (rgba, w, h) = render(&mesh, 64);
+        let ImageData {
+            rgba,
+            width: w,
+            height: h,
+        } = render(&mesh, 64);
         assert_eq!((w, h), (64, 64));
         assert!(
             rgba[(32 * 64 + 32) * 4 + 3] == 255,
@@ -881,7 +919,11 @@ mod tests {
             let started = std::time::Instant::now();
             match load_mesh(path, &extension(path)) {
                 Ok(mesh) => {
-                    let (rgba, w, h) = render(&mesh, 512);
+                    let ImageData {
+                        rgba,
+                        width: w,
+                        height: h,
+                    } = render(&mesh, 512);
                     let name = path.file_name().unwrap().to_string_lossy();
                     image::RgbaImage::from_raw(w as u32, h as u32, rgba)
                         .unwrap()

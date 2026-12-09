@@ -24,6 +24,7 @@ pub mod ops;
 pub mod overlay;
 pub mod pane;
 pub mod preview_cache;
+pub mod previewer;
 pub mod profiles;
 pub mod provider_protocol;
 #[cfg(feature = "provider-host")]
