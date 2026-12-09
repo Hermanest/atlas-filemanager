@@ -368,6 +368,51 @@ pub(crate) fn paint_theme_icon(
     }
 }
 
+/// Same policy as [`paint_theme_icon`], but renders the Phosphor Duotone SVG
+/// variant (tinted 20% fill + crisp outline) on non-Fluent themes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_theme_icon_duotone(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    origin: gpui::Point<Pixels>,
+    slot: Slot,
+    kind: AtlasIcon,
+    windows_theme: bool,
+    icon_px: f32,
+    color: Hsla,
+) {
+    if slot.w < 8.0 || slot.h < 8.0 {
+        return;
+    }
+    let sz = icon_px.max(1.0);
+    let b = Bounds {
+        origin: point(
+            origin.x + px(slot.x + (slot.w - sz) * 0.5),
+            origin.y + px(slot.y + (slot.h - sz) * 0.5),
+        ),
+        size: size(px(sz), px(sz)),
+    };
+
+    let use_fluent = windows_theme && kind.has_windows_glyph();
+    if use_fluent {
+        let glyph = windows_icon_glyph(kind);
+        let font = fluent_icons_font();
+        let line = shape_text(glyph, &font, px(sz), color, window);
+        let w = line_width(&line);
+        let x = f32::from(b.origin.x) + (sz - w) * 0.5;
+        let _ = line.paint(
+            point(px(x), b.origin.y),
+            px(sz),
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    } else {
+        paint_svg_icon(window, cx, b, kind.duotone_path(), color);
+    }
+}
+
 /// Legacy helper: SVG-only icon as fraction of slot (prefer [`paint_theme_icon`]).
 pub(crate) fn paint_icon_in_slot(
     window: &mut Window,

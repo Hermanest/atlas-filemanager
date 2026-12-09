@@ -209,8 +209,13 @@ enum Control {
 }
 
 /// A real caption hitbox, separate from tabs and window buttons. Windows handles
-/// dragging, double-click maximize/restore and the caption menu natively.
+/// dragging, double-click maximize/restore and the caption menu natively; the
+/// `on_mouse_move` fallback rescues drags if a first click ever lands before
+/// `WM_NCHITTEST` refreshes `mouse_hit_test`.
 pub(crate) fn drag_region(height: Pixels) -> impl IntoElement {
+    thread_local! {
+        static CAPTION_DRAG_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     let hint = rust_i18n::t!("window_drag_hint").to_string();
     div()
         .id("window-drag-region")
@@ -220,13 +225,23 @@ pub(crate) fn drag_region(height: Pixels) -> impl IntoElement {
         .w_full()
         .h(height)
         .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |_, _, _| {
+            CAPTION_DRAG_ARMED.with(|armed| armed.set(true));
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, _| {
+            CAPTION_DRAG_ARMED.with(|armed| armed.set(false));
+        })
+        .on_mouse_move(|ev, window, cx| {
+            let armed = CAPTION_DRAG_ARMED.with(|a| a.get());
+            if ev.pressed_button == Some(MouseButton::Left) && armed && !cx.has_active_drag() {
+                CAPTION_DRAG_ARMED.with(|a| a.set(false));
+                window.start_window_move();
+            } else if ev.pressed_button != Some(MouseButton::Left) {
+                CAPTION_DRAG_ARMED.with(|a| a.set(false));
+            }
+        })
         .when(!cfg!(windows), |s| {
             s.on_double_click(|_, window, _| window.titlebar_double_click())
-                .on_mouse_move(|ev, window, _| {
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        window.start_window_move();
-                    }
-                })
         })
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
 }

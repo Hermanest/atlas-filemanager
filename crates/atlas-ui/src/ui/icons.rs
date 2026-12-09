@@ -240,6 +240,38 @@ impl AtlasIcon {
             Self::FolderOpen => "icons/ph/folder-open.svg",
         }
     }
+
+    /// Duotone SVG path (20% opacity interior fill + full-opacity stroke outline)
+    /// for sidebar navigation icons; falls back to the regular stroke path when
+    /// no duotone variant is bundled.
+    #[inline]
+    pub(crate) const fn duotone_path(self) -> &'static str {
+        match self {
+            Self::House => "icons/ph/house-duotone.svg",
+            Self::Monitor => "icons/ph/monitor-duotone.svg",
+            Self::Folder => "icons/ph/folder-duotone.svg",
+            Self::File => "icons/ph/file-duotone.svg",
+            Self::TextFile => "icons/ph/file-text-duotone.svg",
+            Self::Download => "icons/ph/download-simple-duotone.svg",
+            Self::Image => "icons/ph/image-duotone.svg",
+            Self::Audio | Self::Music => "icons/ph/music-notes-duotone.svg",
+            Self::Video => "icons/ph/film-strip-duotone.svg",
+            Self::Cloud => "icons/ph/cloud-duotone.svg",
+            Self::HardDrives => "icons/ph/hard-drives-duotone.svg",
+            Self::HardDrive => "icons/ph/hard-drive-duotone.svg",
+            Self::HardDriveSystem => "icons/ph/hard-drive-system-duotone.svg",
+            Self::Usb => "icons/ph/usb-duotone.svg",
+            Self::Trash => "icons/ph/trash-duotone.svg",
+            Self::TerminalWindow => "icons/ph/terminal-window-duotone.svg",
+            Self::GlobeSimple => "icons/ph/globe-simple-duotone.svg",
+            Self::TrayArrowDown => "icons/ph/tray-arrow-down-duotone.svg",
+            Self::ClockCounterClockwise => "icons/ph/clock-counter-clockwise-duotone.svg",
+            Self::Tag => "icons/ph/tag-duotone.svg",
+            Self::BookmarkSimple => "icons/ph/bookmark-simple-duotone.svg",
+            Self::Star => "icons/ph/star-duotone.svg",
+            _ => self.path(),
+        }
+    }
 }
 
 impl FileTypeIcon {
@@ -265,6 +297,16 @@ impl FileTypeIcon {
 pub(crate) fn icon(kind: AtlasIcon, size: f32, color: Hsla) -> AnyElement {
     svg()
         .path(kind.path())
+        .size(crate::ui::rem_px(size))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
+}
+
+#[inline]
+pub(crate) fn duotone_icon(kind: AtlasIcon, size: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path(kind.duotone_path())
         .size(crate::ui::rem_px(size))
         .flex_none()
         .text_color(color)

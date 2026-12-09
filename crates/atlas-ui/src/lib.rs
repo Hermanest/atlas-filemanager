@@ -544,11 +544,22 @@ fn open_atlas_window(
         // On Linux (X11/Muffin/Cinnamon, Xfwm, Wayland xdg-decoration), GPUI
         // defaults `window_decorations: None` to `Server`, which paints a native
         // OS titlebar on top of Atlas's integrated controls (double controls).
-        window_decorations: Some(if show_titlebar {
-            gpui::WindowDecorations::Client
-        } else {
-            gpui::WindowDecorations::Server
-        }),
+        // Keep `None` on Windows/macOS so platform defaults stay untouched.
+        window_decorations: {
+            #[cfg(target_os = "linux")]
+            {
+                Some(if show_titlebar {
+                    gpui::WindowDecorations::Client
+                } else {
+                    gpui::WindowDecorations::Server
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = show_titlebar;
+                None
+            }
+        },
         window_bounds: Some(WindowBounds::centered(size(px(1280.), px(800.)), cx)),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("atlas".to_string()),

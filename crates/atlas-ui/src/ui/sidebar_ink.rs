@@ -2,7 +2,7 @@
 //! one clipped leaf shapes and paints each row instead of an icon/text subtree.
 use crate::ui::{
     icons::AtlasIcon,
-    surface::{paint_rounded, paint_theme_icon, shape_text_truncated, Slot},
+    surface::{paint_rounded, paint_theme_icon_duotone, shape_text_truncated, Slot},
 };
 use gpui::{canvas, point, prelude::*, px, Corners, Hsla, IntoElement, RenderImage, TextAlign};
 use std::sync::Arc;
@@ -128,7 +128,7 @@ impl RowInk {
                     let icon_y = (content_h - icon_size) * 0.5;
                     let icon_slot = Slot::new(icon_x, icon_y, icon_size, icon_size);
                     match &leading {
-                        RowIcon::Theme(icon, color) => paint_theme_icon(
+                        RowIcon::Theme(icon, color) => paint_theme_icon_duotone(
                             window,
                             cx,
                             bounds.origin,

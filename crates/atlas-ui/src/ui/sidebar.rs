@@ -15,7 +15,7 @@ use crate::ui::drag_hover::{
 };
 use crate::ui::glass::{control_colors, control_hover, layer_color, GlassExt};
 use crate::ui::icons::{
-    file_type_icon, icon, is_windows_theme, theme_icon, themed_atlas_logo, AtlasIcon,
+    duotone_icon, file_type_icon, icon, is_windows_theme, theme_icon, themed_atlas_logo, AtlasIcon,
 };
 use crate::ui::root::DraggedFiles;
 use crate::ui::sidebar_ink::{icon_or_texture, RowIcon, RowInk};
@@ -1851,7 +1851,7 @@ fn sidebar_drop_zone(
                 .child(
                     div()
                         .flex_none()
-                        .child(icon(AtlasIcon::TrayArrowDown, 13.0, muted)),
+                        .child(duotone_icon(AtlasIcon::TrayArrowDown, 13.0, muted)),
                 )
                 .child(
                     div()
@@ -3284,7 +3284,7 @@ fn collapsed_removable_device_row(
         .when(active, |s| s.bg(active_bg))
         .when(!active, |s| s.hover(|h| h.bg(hover)))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .child(icon(AtlasIcon::Usb, 16.0, icon_color))
+        .child(duotone_icon(AtlasIcon::Usb, 16.0, icon_color))
         .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
             if let Some(target) = click_mount_path.clone() {
                 click_app.update(cx, |this, cx| {
@@ -3836,7 +3836,7 @@ fn tag_row(
                 div()
                     .id(SharedString::from(format!("tag-{}-global", id.0)))
                     .flex_none()
-                    .child(icon(AtlasIcon::GlobeSimple, 12.0, fg.opacity(0.6)))
+                    .child(duotone_icon(AtlasIcon::GlobeSimple, 12.0, fg.opacity(0.6)))
                     .tooltip(|window, cx| {
                         Tooltip::new(rust_i18n::t!("tag_global_hint").to_string()).build(window, cx)
                     }),

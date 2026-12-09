@@ -997,10 +997,8 @@ impl PlatformWindow for WindowsWindow {
             let _ = unsafe { GetCursorPos(&mut pos) };
             pos
         };
-        let points = POINTS {
-            x: cursor_pos.x as i16,
-            y: cursor_pos.y as i16,
-        };
+        let lparam = ((cursor_pos.y as i16 as u16 as isize) << 16)
+            | (cursor_pos.x as i16 as u16 as isize);
 
         let _ = unsafe { ReleaseCapture() };
         let _ = unsafe {
@@ -1008,7 +1006,7 @@ impl PlatformWindow for WindowsWindow {
                 Some(self.0.hwnd),
                 WM_NCLBUTTONDOWN,
                 WPARAM(HTCAPTION as usize),
-                LPARAM(&points as *const _ as isize),
+                LPARAM(lparam),
             )
         };
     }
@@ -1660,17 +1658,13 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) -> bool 
         return false;
     }
 
-    // DWM system backdrops only paint over the extended glass frame; extend to
-    // the full client area for blurred/Mica materials and collapse back for none.
-    let margin = if backdrop_type <= 1 { 0 } else { -1 };
-    let margins = MARGINS {
-        cxLeftWidth: margin,
-        cxRightWidth: margin,
-        cyTopHeight: margin,
-        cyBottomHeight: margin,
-    };
+    // WindowsWindow already uses `WS_EX_NOREDIRECTIONBITMAP` + DirectComposition
+    // (`DXGI_ALPHA_MODE_PREMULTIPLIED`), so `DWMWA_SYSTEMBACKDROP_TYPE` shines
+    // through transparent swapchain pixels directly without `DwmExtendFrameIntoClientArea`.
+    // Calling `DwmExtendFrameIntoClientArea(-1)` on a `WS_SYSMENU` window causes
+    // DWM on Windows 11 to paint ghost native 46px `_ □ ×` caption buttons behind
+    // custom titlebar controls.
     unsafe {
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
