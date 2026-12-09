@@ -1095,11 +1095,6 @@ impl App {
                                     }
                                 }
                             }
-                            // Select the first entry only if it's a new tab.
-                            // armed_appear means that this is a real navigation, not a watcher refresh
-                            if armed_appear {
-                                ts.settle_fresh_listing_selection();
-                            }
                         }
                     }
                     // Borrow of tab_states released — safe to request icons.
