@@ -507,12 +507,21 @@ impl App {
         if destination.is_none() && navigation.is_none() {
             return None;
         }
+        // Target bounds and the cursor are window coordinates, but this layer is
+        // a child of the app root, which Linux client decorations inset by the
+        // window shadow and border. Anchoring at the window origin keeps the
+        // frames and badge on the element under the pointer
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .children(destination)
-                .children(navigation)
+            gpui::anchored()
+                .position(gpui::Point::default())
+                .child(
+                    div()
+                        .relative()
+                        .w(window.viewport_size().width)
+                        .h(window.viewport_size().height)
+                        .children(destination)
+                        .children(navigation),
+                )
                 .into_any_element(),
         )
     }
