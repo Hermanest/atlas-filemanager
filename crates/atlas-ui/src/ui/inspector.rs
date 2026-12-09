@@ -1188,6 +1188,9 @@ impl App {
         } else {
             0.
         };
+
+        let is_glass = self.state.profiles.active().theme.ends_with(" Glass");
+        let surface = cx.theme().popover;
         div()
             .absolute()
             .inset_0()
@@ -1209,6 +1212,7 @@ impl App {
                     .top(crate::ui::rem_px(top + 8.))
                     .overflow_hidden()
                     .rounded(px(10.))
+                    .when(is_glass, |s| s.backdrop_blur(px(24.)).bg(surface))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.ensure_inspector_host(cx)),
