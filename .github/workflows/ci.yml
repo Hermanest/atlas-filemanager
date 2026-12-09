@@ -29,6 +29,7 @@ jobs:
 
   check:
     name: ${{ matrix.os }}
+    needs: format
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

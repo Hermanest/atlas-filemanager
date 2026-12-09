@@ -1,0 +1,13 @@
+#!/bin/sh
+# Enable with: git config core.hooksPath .githooks
+set -e
+echo "pre-push: cargo fmt --check"
+cargo +1.97.1 fmt --check
+# Fast tests for the crates touched since origin/main.
+base=$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD~1)
+crates=$(git diff --name-only "$base" HEAD | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u)
+for c in $crates; do
+  [ "$c" = "atlas-ui" ] && continue   # UI tests are slow; CI covers them
+  echo "pre-push: cargo test -p $c --lib"
+  RUST_MIN_STACK=16777216 cargo +1.97.1 test --locked -p "$c" --lib
+done
