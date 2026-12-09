@@ -4219,8 +4219,12 @@ fn section_header(
     );
     let menu_kind = section.kind.clone();
     let menu_collapsed = section.collapsed;
+    let hdr_group = SharedString::from(format!("sidebar-sec-hdr-{idx}"));
+    let add_tag_app = app.clone();
+    let add_tag_tooltip = rust_i18n::t!("ctx_new_tag").to_string();
     h_flex()
         .id(SharedString::from(format!("sidebar-section-{idx}")))
+        .group(hdr_group.clone())
         .block_mouse_except_scroll()
         .w_full()
         .mt(crate::ui::rem_px(10.))
@@ -4246,6 +4250,34 @@ fn section_header(
             )
             .into_element(),
         )
+        .when(section.kind == SectionKind::Tags, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("sidebar-tags-add-{idx}")))
+                    .size(crate::ui::rem_px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .opacity(0.)
+                    .group_hover(hdr_group.clone(), |s| s.opacity(1.))
+                    .hover(|s| s.bg(hover))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(add_tag_tooltip.clone()).build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
+                        cx.stop_propagation();
+                        add_tag_app.update(cx, |this, cx| {
+                            this.process_actions(vec![Action::OpenCreateTagOverlay {
+                                global: false,
+                            }]);
+                            cx.notify();
+                        });
+                    })
+                    .child(icon(AtlasIcon::Plus, 12.0, muted)),
+            )
+        })
         .child(chevron)
         .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
             app_click.update(cx, |this, cx| {

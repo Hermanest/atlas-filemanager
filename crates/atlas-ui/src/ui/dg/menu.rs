@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(crate) enum MenuIcon {
     Theme(AtlasIcon),
     Image(Arc<RenderImage>),
+    ColorDot(Hsla),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,6 +363,17 @@ impl Element for MenuCanvas {
                                         0,
                                         false,
                                     );
+                                }
+                                MenuIcon::ColorDot(dot_color) => {
+                                    let dot_sz = 10.0 * zoom;
+                                    let b = Bounds {
+                                        origin: point(
+                                            origin.x + px(slot.x + (slot.w - dot_sz) * 0.5),
+                                            origin.y + px(slot.y + (slot.h - dot_sz) * 0.5),
+                                        ),
+                                        size: size(px(dot_sz), px(dot_sz)),
+                                    };
+                                    paint_rounded(window, b, dot_sz * 0.5, *dot_color);
                                 }
                             }
                         }

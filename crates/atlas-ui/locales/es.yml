@@ -1441,3 +1441,5 @@ cmd_paste_symlink_title: Pegar como enlace simbólico
 cmd_paste_symlink_desc: Crear enlaces simbólicos a los archivos del portapapeles
 op_creating_symlinks: Creando enlaces simbólicos
 symlink_privilege_error: Para crear enlaces simbólicos en Windows activa el Modo de desarrollador o ejecuta Atlas como administrador.
+ctx_paste_as: Pegar como
+ctx_new_tag: Nueva etiqueta...

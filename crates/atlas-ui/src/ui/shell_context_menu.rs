@@ -47,6 +47,8 @@ const OPEN_WITH_GROUP: u32 = u32::MAX;
 const VIEW_GROUP: u32 = u32::MAX - 1;
 #[cfg(windows)]
 const NEW_GROUP: u32 = u32::MAX - 2;
+const PASTE_LINK_GROUP: u32 = u32::MAX - 3;
+const TAGS_GROUP: u32 = u32::MAX - 4;
 
 /// One open cascading flyout submenu panel anchored beside its parent item.
 #[derive(Clone, Debug)]
@@ -425,10 +427,7 @@ const ATLAS_ITEMS: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::Rename, true),
     (AtlasCmd::Copy, false),
     (AtlasCmd::Cut, false),
-    (AtlasCmd::Paste, false),
-    #[cfg(any(windows, target_os = "linux"))]
-    (AtlasCmd::PasteShortcut, false),
-    (AtlasCmd::PasteSymlink, true),
+    (AtlasCmd::Paste, true),
     (AtlasCmd::Trash, false),
     (AtlasCmd::DeletePerm, true),
     (AtlasCmd::Properties, false),
@@ -447,10 +446,7 @@ const ATLAS_ITEMS_BACKGROUND: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::NewFile, false),
     (AtlasCmd::NewFolder, false),
     (AtlasCmd::OpenTerminal, true),
-    (AtlasCmd::Paste, false),
-    #[cfg(any(windows, target_os = "linux"))]
-    (AtlasCmd::PasteShortcut, false),
-    (AtlasCmd::PasteSymlink, true),
+    (AtlasCmd::Paste, true),
     (AtlasCmd::Refresh, false),
     (AtlasCmd::SelectAll, false),
 ];
@@ -488,6 +484,16 @@ enum CtxRow {
         active: bool,
         depth: u8,
     },
+    Tag {
+        id: atlas_model::tag_cache::TagId,
+        name: String,
+        color: [u8; 3],
+        assigned: bool,
+        depth: u8,
+    },
+    TagCreate {
+        depth: u8,
+    },
     #[cfg(windows)]
     ShellNewTemplate {
         index: usize,
@@ -506,6 +512,8 @@ impl CtxRow {
                 | CtxRow::Native { .. }
                 | CtxRow::DesktopApp { .. }
                 | CtxRow::View { .. }
+                | CtxRow::Tag { .. }
+                | CtxRow::TagCreate { .. }
         ) || {
             #[cfg(windows)]
             {
@@ -563,6 +571,23 @@ impl App {
         }
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
+        // Ensure tag associations for the right-clicked paths are loaded so the
+        // hover "Tags >" submenu shows accurate checkmarks immediately.
+        let unknown_tag_paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| !self.state.tag_cache.knows(p))
+            .cloned()
+            .collect();
+        if !unknown_tag_paths.is_empty() {
+            for p in &unknown_tag_paths {
+                self.state.tag_cache.for_path.entry(p.clone()).or_default();
+            }
+            let _ = self
+                .tag_db_tx
+                .send(atlas_core::fs::tag_db::TagDbCmd::QueryTagsForPaths(
+                    unknown_tag_paths,
+                ));
+        }
         self.ctx_menu_seq += 1;
         let menu_id = self.ctx_menu_seq;
 
@@ -791,7 +816,9 @@ impl App {
                             for f in &m.flyouts {
                                 let special = f.id == OPEN_WITH_GROUP
                                     || f.id == VIEW_GROUP
-                                    || f.id == NEW_GROUP;
+                                    || f.id == NEW_GROUP
+                                    || f.id == PASTE_LINK_GROUP
+                                    || f.id == TAGS_GROUP;
                                 if special {
                                     reopen_flyouts.push((Some(f.id), None, f.anchor_y));
                                 } else if let Some(title) = submenu_title_by_id(&m.native, f.id) {
@@ -829,6 +856,8 @@ impl App {
                                 if sub != OPEN_WITH_GROUP
                                     && sub != VIEW_GROUP
                                     && sub != NEW_GROUP
+                                    && sub != PASTE_LINK_GROUP
+                                    && sub != TAGS_GROUP
                                     && submenu_children_missing(&m.native, sub)
                                 {
                                     handle.send(
@@ -941,18 +970,7 @@ impl App {
         if !state.background && !is_recycle_bin && !drive_root {
             let single_dir = state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
             if !single_dir {
-                atlas_items.retain(|(cmd, _)| {
-                    !matches!(cmd, AtlasCmd::Paste | AtlasCmd::PasteSymlink) && {
-                        #[cfg(any(windows, target_os = "linux"))]
-                        {
-                            !matches!(cmd, AtlasCmd::PasteShortcut)
-                        }
-                        #[cfg(not(any(windows, target_os = "linux")))]
-                        {
-                            true
-                        }
-                    }
-                });
+                atlas_items.retain(|(cmd, _)| !matches!(cmd, AtlasCmd::Paste));
             }
             let in_archive = self
                 .state
@@ -982,6 +1000,20 @@ impl App {
         if volume_root && !drive_root {
             atlas_items.push((AtlasCmd::DiskCleanup, false));
         }
+
+        let show_tags_group = !state.background
+            && !is_recycle_bin
+            && !drive_root
+            && !state.paths.is_empty()
+            && !self
+                .state
+                .active_tab_data()
+                .is_some_and(|t| t.location.is_archive())
+            && !state
+                .paths
+                .iter()
+                .any(|p| atlas_core::vault::is_private_path(p));
+        let show_paste_link_group = atlas_items.iter().any(|(cmd, _)| *cmd == AtlasCmd::Paste);
 
         let current_view = self
             .state
@@ -1032,7 +1064,31 @@ impl App {
                 {
                     continue;
                 }
+                if *cmd == AtlasCmd::Properties && show_tags_group {
+                    rows.push(CtxRow::Native {
+                        id: TAGS_GROUP,
+                        title: rust_i18n::t!("sidebar_tags").to_string(),
+                        icon: None,
+                        depth: 0,
+                        submenu: true,
+                        expanded: active_root_flyout == Some(TAGS_GROUP),
+                        disabled: false,
+                        is_default: false,
+                    });
+                }
                 rows.push(CtxRow::Atlas { cmd: *cmd });
+                if *cmd == AtlasCmd::Paste && show_paste_link_group {
+                    rows.push(CtxRow::Native {
+                        id: PASTE_LINK_GROUP,
+                        title: rust_i18n::t!("ctx_paste_as").to_string(),
+                        icon: None,
+                        depth: 0,
+                        submenu: true,
+                        expanded: active_root_flyout == Some(PASTE_LINK_GROUP),
+                        disabled: false,
+                        is_default: false,
+                    });
+                }
                 if *cmd == AtlasCmd::Open
                     && (!state.desktop_apps.is_empty() || state.native.iter().any(native_open_with))
                 {
@@ -1093,6 +1149,43 @@ impl App {
             for (cmd, _) in &atlas_items {
                 cand_titles.push(cmd.label_for(&state.paths));
                 cands.push(CtxRow::Atlas { cmd: *cmd });
+            }
+            if show_paste_link_group {
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    cand_titles.push(AtlasCmd::PasteShortcut.label_for(&state.paths));
+                    cands.push(CtxRow::Atlas {
+                        cmd: AtlasCmd::PasteShortcut,
+                    });
+                }
+                cand_titles.push(AtlasCmd::PasteSymlink.label_for(&state.paths));
+                cands.push(CtxRow::Atlas {
+                    cmd: AtlasCmd::PasteSymlink,
+                });
+            }
+            if show_tags_group {
+                let profile_name = self.state.profiles.active().name.clone();
+                let tags_label = rust_i18n::t!("sidebar_tags").to_string();
+                for def in self.state.tag_cache.visible_defs(&profile_name) {
+                    let assigned = !state.paths.is_empty()
+                        && state
+                            .paths
+                            .iter()
+                            .all(|p| self.state.tag_cache.tags_of(p).contains(&def.id));
+                    cand_titles.push(format!("{tags_label} {}", def.name));
+                    cands.push(CtxRow::Tag {
+                        id: def.id,
+                        name: def.name.clone(),
+                        color: def.color,
+                        assigned,
+                        depth: 0,
+                    });
+                }
+                cand_titles.push(format!(
+                    "{tags_label} {}",
+                    rust_i18n::t!("ctx_new_tag")
+                ));
+                cands.push(CtxRow::TagCreate { depth: 0 });
             }
             if state.background {
                 for preset in VIEW_PRESETS {
@@ -1160,6 +1253,40 @@ impl App {
                 ViewPreset::current(&tab.view_mode, tab.thumbnail_size)
             });
         let mut rows = Vec::new();
+        if group_id == PASTE_LINK_GROUP {
+            #[cfg(any(windows, target_os = "linux"))]
+            rows.push(CtxRow::Atlas {
+                cmd: AtlasCmd::PasteShortcut,
+            });
+            rows.push(CtxRow::Atlas {
+                cmd: AtlasCmd::PasteSymlink,
+            });
+            return rows;
+        }
+        if group_id == TAGS_GROUP {
+            let profile_name = self.state.profiles.active().name.clone();
+            let mut had_tags = false;
+            for def in self.state.tag_cache.visible_defs(&profile_name) {
+                had_tags = true;
+                let assigned = !state.paths.is_empty()
+                    && state
+                        .paths
+                        .iter()
+                        .all(|p| self.state.tag_cache.tags_of(p).contains(&def.id));
+                rows.push(CtxRow::Tag {
+                    id: def.id,
+                    name: def.name.clone(),
+                    color: def.color,
+                    assigned,
+                    depth: 1,
+                });
+            }
+            if had_tags {
+                rows.push(CtxRow::Separator);
+            }
+            rows.push(CtxRow::TagCreate { depth: 1 });
+            return sanitize_separators(rows);
+        }
         if group_id == VIEW_GROUP {
             for preset in VIEW_PRESETS {
                 rows.push(CtxRow::View {
@@ -1283,6 +1410,10 @@ impl App {
                         Some(MenuIcon::Theme(AtlasIcon::Grid))
                     } else if *id == VIEW_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Eye))
+                    } else if *id == PASTE_LINK_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::Clipboard))
+                    } else if *id == TAGS_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::Tag))
                     } else {
                         #[cfg(windows)]
                         if *id == NEW_GROUP {
@@ -1318,6 +1449,45 @@ impl App {
                     if *active {
                         item.shortcut = Some("\u{2713}".into());
                     }
+                }
+                CtxRow::Tag {
+                    name,
+                    color,
+                    assigned,
+                    depth,
+                    ..
+                } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("sidebar_tags"), name)
+                    } else {
+                        name.clone()
+                    }
+                    .into();
+                    let dot_hsla = gpui::rgb_to_hsla(gpui::rgb(
+                        (u32::from(color[0]) << 16)
+                            | (u32::from(color[1]) << 8)
+                            | u32::from(color[2]),
+                    ));
+                    item.icon = Some(MenuIcon::ColorDot(dot_hsla));
+                    item.depth = 0;
+                    item.emphasized = *assigned;
+                    if *assigned {
+                        item.shortcut = Some("\u{2713}".into());
+                    }
+                }
+                CtxRow::TagCreate { depth } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!(
+                            "{} {}",
+                            rust_i18n::t!("sidebar_tags"),
+                            rust_i18n::t!("ctx_new_tag")
+                        )
+                    } else {
+                        rust_i18n::t!("ctx_new_tag").to_string()
+                    }
+                    .into();
+                    item.icon = Some(MenuIcon::Theme(AtlasIcon::Plus));
+                    item.depth = 0;
                 }
                 CtxRow::DesktopApp { app, depth } => {
                     item.label = if *depth == 0 && !is_flyout {
@@ -1401,6 +1571,8 @@ impl App {
                     }
                 } else if id != VIEW_GROUP
                     && id != NEW_GROUP
+                    && id != PASTE_LINK_GROUP
+                    && id != TAGS_GROUP
                     && submenu_children_missing(&menu.native, id)
                 {
                     handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
@@ -2189,6 +2361,8 @@ impl App {
                 self.run_ctx_desktop_app(&app, cx);
             }
             CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
+            CtxRow::Tag { id, assigned, .. } => self.toggle_ctx_tag(*id, *assigned, cx),
+            CtxRow::TagCreate { .. } => self.open_ctx_create_tag(cx),
             #[cfg(windows)]
             CtxRow::ShellNewTemplate { index, .. } => self.run_ctx_shell_new(*index, cx),
             _ => {}
@@ -2241,6 +2415,49 @@ impl App {
             Some(size) => self.set_pane_grid_thumbnail_size(pane, size),
             None => self.set_pane_view_mode(pane, preset.view_mode()),
         };
+        cx.notify();
+    }
+
+    fn toggle_ctx_tag(
+        &mut self,
+        id: atlas_model::tag_cache::TagId,
+        assigned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self
+            .ctx_menu
+            .as_ref()
+            .map(|state| state.paths.clone())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        if assigned {
+            self.state.tag_cache.unassign_local(id, &paths);
+            let _ = self
+                .tag_db_tx
+                .send(atlas_core::fs::tag_db::TagDbCmd::UnassignTag { tag: id, paths });
+        } else {
+            self.state.tag_cache.assign_local(id, &paths);
+            let _ = self
+                .tag_db_tx
+                .send(atlas_core::fs::tag_db::TagDbCmd::AssignTag { tag: id, paths });
+        }
+        // Keep the context menu and Tags flyout open so multiple tags can be toggled
+        // in one visit without reopening the menu.
+        self.notify_all_panes(cx);
+        cx.notify();
+    }
+
+    fn open_ctx_create_tag(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .ctx_menu
+            .as_ref()
+            .map(|state| state.paths.clone())
+            .unwrap_or_default();
+        self.close_ctx_menu(cx);
+        self.process_actions(vec![Action::OpenCreateTagOverlay { global: false }]);
+        self.state.profile_ui.new_tag_paths = paths;
         cx.notify();
     }
 

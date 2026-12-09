@@ -1216,3 +1216,5 @@ cmd_paste_symlink_title: Paste as symbolic link
 cmd_paste_symlink_desc: Create symbolic links to the files on the clipboard
 op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
+ctx_paste_as: Paste as
+ctx_new_tag: New tag...
