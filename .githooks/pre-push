@@ -8,6 +8,7 @@ base=$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD~1)
 crates=$(git diff --name-only "$base" HEAD | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u)
 for c in $crates; do
   [ "$c" = "atlas-ui" ] && continue   # UI tests are slow; CI covers them
-  echo "pre-push: cargo test -p $c"
-  RUST_MIN_STACK=16777216 cargo +1.97.1 test --locked -p "$c"
+  if [ -f "crates/$c/src/lib.rs" ]; then target=--lib; else target=--bins; fi
+  echo "pre-push: cargo test -p $c $target"
+  RUST_MIN_STACK=16777216 cargo +1.97.1 test --locked -p "$c" $target
 done
