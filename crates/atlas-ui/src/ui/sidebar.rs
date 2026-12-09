@@ -1573,7 +1573,7 @@ impl Render for SidebarPanel {
                     }
                 },
             ));
-            #[cfg(windows)]
+            #[cfg(all(feature = "provider-host", windows))]
             {
                 col = col.on_action(cx.listener(
                     |this, action: &InstallWinFspForRemote, _window, cx| {
