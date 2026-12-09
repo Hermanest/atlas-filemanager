@@ -5,9 +5,9 @@ use atlas_model::clamp::ClampLenient;
 use atlas_model::layout_tree::TileId;
 use gpui::ColorExt as _;
 use gpui::{
-    canvas, point, px, size, Bounds, Context, Corners, CursorStyle, DispatchPhase, Entity,
+    canvas, point, px, size, Bounds, Context, Corners, CursorStyle, DispatchPhase, Entity, Hitbox,
     HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    RenderImage, ScrollDelta, ScrollWheelEvent, Styled,
+    RenderImage, ScrollDelta, ScrollWheelEvent, Styled, Window,
 };
 use std::sync::Arc;
 
@@ -174,7 +174,7 @@ pub(crate) fn image_canvas(
             if let Some(minimap) = geometry.minimap {
                 paint_minimap(window, minimap, &texture, colors);
             }
-            if hitbox.is_hovered(window) {
+            if is_front_most(&hitbox, window) {
                 let cursor = if geometry
                     .minimap
                     .is_some_and(|m| m.frame.contains(&window.mouse_position()))
@@ -188,7 +188,9 @@ pub(crate) fn image_canvas(
             let scroll_app = app.clone();
             let scroll_hitbox = hitbox.clone();
             window.on_mouse_event::<ScrollWheelEvent>(move |event, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || !scroll_hitbox.is_hovered(window) {
+                if phase != DispatchPhase::Bubble
+                    || !is_front_most_for_scroll(&scroll_hitbox, window)
+                {
                     return;
                 }
                 let delta = match event.delta {
@@ -217,7 +219,7 @@ pub(crate) fn image_canvas(
             window.on_mouse_event::<MouseDownEvent>(move |event, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
-                    || !down_hitbox.is_hovered(window)
+                    || !is_front_most(&down_hitbox, window)
                 {
                     return;
                 }
@@ -289,6 +291,14 @@ pub(crate) fn image_canvas(
         },
     )
     .size_full()
+}
+
+fn is_front_most(hitbox: &Hitbox, window: &Window) -> bool {
+    hitbox.is_hovered(window) && window.mouse_hit_test().iter_hovered().next() == Some(&hitbox.id)
+}
+
+fn is_front_most_for_scroll(hitbox: &Hitbox, window: &Window) -> bool {
+    window.mouse_hit_test().iter_scrollable().next() == Some(&hitbox.id)
 }
 
 /// Navigator: translucent frame, the full image, a dimmed surround and a crisp
