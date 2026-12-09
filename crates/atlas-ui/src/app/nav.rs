@@ -79,9 +79,282 @@ impl App {
         atlas_core::util::config::refresh_bookmark_volumes(&mut self.state.profiles);
     }
 
+    /// Active directory location shown by breadcrumbs, tab titles, path edit,
+    /// bookmarks, and NavigateUp. In Column (Miller) view this tracks the
+    /// deepest open column rather than staying pinned to the root column.
+    pub(crate) fn effective_pane_location(&self, tab_id: TileId) -> Option<Location> {
+        let tab = self.tab_data_for(tab_id)?;
+        if tab.view_mode == atlas_model::settings::ViewMode::Miller {
+            if let Some(active) = self
+                .state
+                .tab_states
+                .get(&tab_id)
+                .and_then(|ts| ts.miller.active_location())
+            {
+                return Some(active.clone());
+            }
+        }
+        Some(tab.location.clone())
+    }
+
+    pub(crate) fn capture_miller_snapshot(
+        &self,
+        tab_id: TileId,
+    ) -> Option<atlas_model::tab::MillerSnapshot> {
+        let is_miller = self
+            .tab_data_for(tab_id)
+            .is_some_and(|tab| tab.view_mode == atlas_model::settings::ViewMode::Miller);
+        if !is_miller {
+            return None;
+        }
+        self.state
+            .tab_states
+            .get(&tab_id)
+            .and_then(|ts| ts.miller.capture_snapshot())
+    }
+
+    fn collect_loaded_miller_columns(
+        &self,
+        tab_id: TileId,
+    ) -> std::collections::HashMap<
+        Location,
+        (
+            std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
+            bool,
+        ),
+    > {
+        let mut loaded = std::collections::HashMap::new();
+        if let Some(ts) = self.state.tab_states.get(&tab_id) {
+            for col in &ts.miller.columns {
+                if col.load_state == atlas_model::tab::LoadState::Loaded {
+                    loaded.insert(
+                        col.location.clone(),
+                        (col.entries.clone(), col.has_excluded_items),
+                    );
+                }
+            }
+        }
+        loaded
+    }
+
+    pub(crate) fn push_miller_history_snapshot(
+        &mut self,
+        tab_id: TileId,
+        history_len_after_push: usize,
+        snapshot: Option<atlas_model::tab::MillerSnapshot>,
+        clear_forward: bool,
+    ) {
+        let ts = self.state.tab_states.entry(tab_id).or_default();
+        ts.miller_history
+            .resize(history_len_after_push.saturating_sub(1), None);
+        ts.miller_history.push(snapshot);
+        if clear_forward {
+            ts.miller_history_forward.clear();
+        }
+    }
+
+    fn push_miller_forward_snapshot(
+        &mut self,
+        tab_id: TileId,
+        forward_len_after_push: usize,
+        snapshot: Option<atlas_model::tab::MillerSnapshot>,
+    ) {
+        let ts = self.state.tab_states.entry(tab_id).or_default();
+        ts.miller_history_forward
+            .resize(forward_len_after_push.saturating_sub(1), None);
+        ts.miller_history_forward.push(snapshot);
+    }
+
+    fn pop_miller_history_snapshot(
+        &mut self,
+        tab_id: TileId,
+        history_len_before_pop: usize,
+    ) -> Option<atlas_model::tab::MillerSnapshot> {
+        let ts = self.state.tab_states.get_mut(&tab_id)?;
+        ts.miller_history.resize(history_len_before_pop, None);
+        ts.miller_history.pop().flatten()
+    }
+
+    fn pop_miller_forward_snapshot(
+        &mut self,
+        tab_id: TileId,
+        forward_len_before_pop: usize,
+    ) -> Option<atlas_model::tab::MillerSnapshot> {
+        let ts = self.state.tab_states.get_mut(&tab_id)?;
+        ts.miller_history_forward
+            .resize(forward_len_before_pop, None);
+        ts.miller_history_forward.pop().flatten()
+    }
+
+    /// Restore a saved Column View snapshot (opened columns, focused column,
+    /// and per-column selected folders/files), reusing already-loaded column
+    /// entries when available and loading any missing columns asynchronously.
+    pub(crate) fn restore_miller_snapshot(
+        &mut self,
+        tab_id: TileId,
+        snapshot: atlas_model::tab::MillerSnapshot,
+        reusable: &std::collections::HashMap<
+            Location,
+            (
+                std::sync::Arc<[atlas_model::file_entry::FileEntry]>,
+                bool,
+            ),
+        >,
+    ) {
+        if snapshot.columns.is_empty() {
+            return;
+        }
+        let (sort_col, sort_dir, folder_order) = self
+            .tab_data_for(tab_id)
+            .map(|td| (td.sort_col.clone(), td.sort_dir.clone(), td.folder_order))
+            .unwrap_or((
+                Default::default(),
+                Default::default(),
+                atlas_model::pane::FolderOrder::default(),
+            ));
+        let prev_locations: Vec<Location> = self
+            .state
+            .tab_states
+            .get(&tab_id)
+            .map(|ts| ts.miller.columns.iter().map(|c| c.location.clone()).collect())
+            .unwrap_or_default();
+
+        let mut new_columns = Vec::with_capacity(snapshot.columns.len());
+        let mut to_load = Vec::new();
+        let mut scroll_targets: Vec<(usize, usize)> = Vec::new();
+
+        for (ci, col_snap) in snapshot.columns.into_iter().enumerate() {
+            let mut col = atlas_model::tab::MillerColumn::new(col_snap.location.clone());
+            if let Some((entries, has_excluded)) = reusable.get(&col_snap.location) {
+                let mut sorted = entries.to_vec();
+                atlas_core::fs::list::sort_entries(&mut sorted, &sort_col, &sort_dir, folder_order);
+                col.entries = sorted.into();
+                col.has_excluded_items = *has_excluded;
+                col.load_state = atlas_model::tab::LoadState::Loaded;
+                if let Some(cursor) = col.apply_pending_selection(&col_snap.selection) {
+                    scroll_targets.push((ci, cursor));
+                }
+            } else {
+                col.pending_selection = Some(col_snap.selection);
+                to_load.push(col_snap.location);
+            }
+            new_columns.push(col);
+        }
+
+        let new_len = new_columns.len();
+        let new_locations: Vec<Location> = new_columns.iter().map(|c| c.location.clone()).collect();
+        let focused = snapshot.focused.min(new_len.saturating_sub(1));
+
+        let mut scroll_positions: Vec<(usize, usize)> = Vec::new();
+        {
+            let ts = self.state.tab_states.entry(tab_id).or_default();
+            ts.miller.columns = new_columns;
+            ts.miller.focused = focused;
+            for (ci, cursor) in scroll_targets {
+                if let Some(pos) = ts
+                    .miller_visible_indices(ci)
+                    .iter()
+                    .position(|idx| *idx == cursor)
+                {
+                    scroll_positions.push((ci, pos));
+                }
+            }
+        }
+
+        self.miller_scroll_handles.retain(|(pane, ci), _| {
+            if *pane != tab_id {
+                return true;
+            }
+            *ci < new_len && prev_locations.get(*ci) == new_locations.get(*ci)
+        });
+        for (ci, pos) in scroll_positions {
+            let scroll = self
+                .miller_scroll_handles
+                .entry((tab_id, ci))
+                .or_default();
+            scroll.scroll_to_item(pos, gpui::ScrollStrategy::Nearest);
+        }
+        for loc in to_load {
+            self.spawn_miller_list(tab_id, loc);
+        }
+        self.dirty_panes.insert(tab_id);
+    }
+
+    fn apply_same_root_miller_history_step(
+        &mut self,
+        tab_id: TileId,
+        snapshot: atlas_model::tab::MillerSnapshot,
+        kind: NavKind,
+    ) {
+        let effective_old = self.effective_pane_location(tab_id);
+        let current_snapshot = self.capture_miller_snapshot(tab_id);
+        let reusable = self.collect_loaded_miller_columns(tab_id);
+        let target_effective = snapshot
+            .columns
+            .last()
+            .map(|c| c.location.clone())
+            .or_else(|| self.tab_data_for(tab_id).map(|p| p.location.clone()));
+
+        let mut push_meta: Option<(bool, usize)> = None;
+        if let Some(Tile::Pane(pane)) = self.state.pane_tree.tiles.get_mut(tab_id) {
+            let history_old = effective_old.unwrap_or_else(|| pane.location.clone());
+            if let Some(target_loc) = &target_effective {
+                pane.breadcrumb_trail = match (history_old.fs_dir(), target_loc.fs_dir()) {
+                    (Some(old), Some(new)) => pane
+                        .breadcrumb_trail
+                        .as_ref()
+                        .filter(|trail| trail.starts_with(new))
+                        .cloned()
+                        .or_else(|| {
+                            (old != new && old.starts_with(new)).then(|| old.to_path_buf())
+                        }),
+                    _ => None,
+                };
+            }
+            match kind {
+                NavKind::Back => {
+                    pane.history_forward.push(history_old);
+                    push_meta = Some((false, pane.history_forward.len()));
+                }
+                NavKind::Forward => {
+                    pane.history.push(history_old);
+                    push_meta = Some((true, pane.history.len()));
+                }
+                NavKind::Push => {}
+            }
+        }
+        if let Some((to_back, len)) = push_meta {
+            if to_back {
+                self.push_miller_history_snapshot(tab_id, len, current_snapshot, false);
+            } else {
+                self.push_miller_forward_snapshot(tab_id, len, current_snapshot);
+            }
+        }
+
+        self.rubber = None;
+        self.pending_folder_click = None;
+        self.typed_selection = None;
+        self.state.clear_preview(tab_id);
+        self.preview_textures.remove(&tab_id);
+        self.multi_textures.remove(&tab_id);
+        self.preview_editor = None;
+        self.state.focused_tile = tab_id;
+        self.restore_miller_snapshot(tab_id, snapshot, &reusable);
+    }
+
     /// Single entry point for all navigation. Handles history, watcher lifecycle,
     /// recent folders, begin_navigation, focused_tile, and spawn_list.
-    pub(crate) fn navigate_to(&mut self, tab_id: TileId, mut loc: Location, kind: NavKind) {
+    pub(crate) fn navigate_to(&mut self, tab_id: TileId, loc: Location, kind: NavKind) {
+        self.navigate_to_with_miller(tab_id, loc, kind, None);
+    }
+
+    fn navigate_to_with_miller(
+        &mut self,
+        tab_id: TileId,
+        mut loc: Location,
+        kind: NavKind,
+        restore_miller: Option<atlas_model::tab::MillerSnapshot>,
+    ) {
         if atlas_core::vault::live::is_private(&loc.display_path())
             && !self.owns_native_vault_path(&loc.display_path())
         {
@@ -109,15 +382,53 @@ impl App {
             None => return,
         };
         atlas_core::fs::paths::normalize_wsl_location_path(&mut loc);
+
+        let effective_old = self.effective_pane_location(tab_id);
+        let old_miller_snapshot = self.capture_miller_snapshot(tab_id);
+        let reusable_miller = if restore_miller.is_some() {
+            self.collect_loaded_miller_columns(tab_id)
+        } else {
+            std::collections::HashMap::new()
+        };
+
+        // In Column View, clicking the already-active deepest breadcrumb segment
+        // should keep the open column cascade instead of collapsing parent columns.
+        if matches!(kind, NavKind::Push)
+            && restore_miller.is_none()
+            && effective_old.as_ref() == Some(&loc)
+            && self
+                .tab_data_for(tab_id)
+                .is_some_and(|p| p.view_mode == atlas_model::settings::ViewMode::Miller)
+            && self
+                .state
+                .tab_states
+                .get(&tab_id)
+                .is_some_and(|ts| ts.miller.columns.len() > 1)
+        {
+            if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
+                ts.miller.focused = ts.miller.columns.len().saturating_sub(1);
+            }
+            self.state.focused_tile = tab_id;
+            self.dirty_panes.insert(tab_id);
+            return;
+        }
+
         #[cfg(feature = "provider-host")]
         let _ = self
             .cloud_tx
             .send(atlas_core::cloud::CloudCmd::CancelList { tab: tab_id });
-        if let Some(from) = self.tab_data_for(tab_id).map(|pane| pane.location.clone()) {
+        if let Some(from) = effective_old
+            .clone()
+            .or_else(|| self.tab_data_for(tab_id).map(|pane| pane.location.clone()))
+        {
+            let target_for_transition = restore_miller
+                .as_ref()
+                .and_then(|s| s.columns.last().map(|c| &c.location))
+                .unwrap_or(&loc);
             self.pane_view_transitions
                 .entry(tab_id)
                 .or_default()
-                .navigate(&from, &loc, matches!(kind, NavKind::Back));
+                .navigate(&from, target_for_transition, matches!(kind, NavKind::Back));
         }
         self.file_filter_projections.remove(&tab_id);
         self.rubber = None;
@@ -153,6 +464,7 @@ impl App {
             && loc.fs_dir().is_some();
 
         // ── 1. History manipulation ──────────────────────────────────────────
+        let mut history_sync: Option<(bool, usize, bool)> = None;
         if let Some(Tile::Pane(pane)) = self.state.pane_tree.tiles.get_mut(tab_id) {
             #[cfg(feature = "provider-host")]
             if matches!(loc, Location::Remote { .. })
@@ -164,7 +476,12 @@ impl App {
                 pane.view_mode = atlas_model::settings::ViewMode::Details;
             }
             let old = pane.location.clone();
-            pane.breadcrumb_trail = match (old.fs_dir(), loc.fs_dir()) {
+            let history_old = effective_old.unwrap_or_else(|| old.clone());
+            let target_effective = restore_miller
+                .as_ref()
+                .and_then(|s| s.columns.last().map(|c| &c.location))
+                .unwrap_or(&loc);
+            pane.breadcrumb_trail = match (history_old.fs_dir(), target_effective.fs_dir()) {
                 (Some(old), Some(new)) => pane
                     .breadcrumb_trail
                     .as_ref()
@@ -175,16 +492,19 @@ impl App {
             };
             match kind {
                 NavKind::Push => {
-                    if old != loc {
-                        pane.history.push(old);
+                    if history_old != loc || old != loc {
+                        pane.history.push(history_old);
                         pane.history_forward.clear();
+                        history_sync = Some((true, pane.history.len(), true));
                     }
                 }
                 NavKind::Back => {
-                    pane.history_forward.push(old);
+                    pane.history_forward.push(history_old);
+                    history_sync = Some((false, pane.history_forward.len(), false));
                 }
                 NavKind::Forward => {
-                    pane.history.push(old);
+                    pane.history.push(history_old);
+                    history_sync = Some((true, pane.history.len(), false));
                 }
             }
             pane.location = loc.clone();
@@ -194,9 +514,18 @@ impl App {
                 .as_ref()
                 .and_then(|pref| pref.columns.clone());
             if let Some(pref) = restored_view_pref {
-                pane.view_mode = pref.view_mode;
+                if restore_miller.is_none() {
+                    pane.view_mode = pref.view_mode;
+                }
                 pane.sort_col = pref.sort_col;
                 pane.sort_dir = pref.sort_dir;
+            }
+        }
+        if let Some((to_back, len, clear_forward)) = history_sync {
+            if to_back {
+                self.push_miller_history_snapshot(tab_id, len, old_miller_snapshot, clear_forward);
+            } else {
+                self.push_miller_forward_snapshot(tab_id, len, old_miller_snapshot);
             }
         }
 
@@ -216,7 +545,11 @@ impl App {
         }
 
         // ── 3. Recent folders (Directory only) ──────────────────────────────
-        if let Location::Directory(path) = &loc {
+        let recent_loc = restore_miller
+            .as_ref()
+            .and_then(|s| s.columns.last().map(|c| &c.location))
+            .unwrap_or(&loc);
+        if let Location::Directory(path) = recent_loc {
             self.push_recent_folder(path);
         }
 
@@ -271,6 +604,14 @@ impl App {
         // ── 6. Focused tile + listing ────────────────────────────────────────
         self.state.focused_tile = tab_id;
         self.spawn_list(tab_id, loc);
+        if let Some(snap) = restore_miller {
+            if self
+                .tab_data_for(tab_id)
+                .is_some_and(|p| p.view_mode == atlas_model::settings::ViewMode::Miller)
+            {
+                self.restore_miller_snapshot(tab_id, snap, &reusable_miller);
+            }
+        }
         #[cfg(windows)]
         self.publish_native_drop_snapshot();
         // Keep an already-painted pane mounted until BgResult atomically replaces
@@ -328,31 +669,80 @@ impl App {
     }
 
     pub(crate) fn navigate_back(&mut self, tab_id: TileId) {
-        let prev = match self.state.pane_tree.tiles.get_mut(tab_id) {
-            Some(Tile::Pane(pane)) => pane.history.pop(),
-            _ => None,
+        let Some(tab_id) = self.resolve_pane(tab_id) else {
+            return;
         };
-        if let Some(loc) = prev {
-            self.navigate_to(tab_id, loc, NavKind::Back);
+        let (prev, len_before, is_miller, current_root) =
+            match self.state.pane_tree.tiles.get_mut(tab_id) {
+                Some(Tile::Pane(pane)) => {
+                    let len_before = pane.history.len();
+                    let prev = pane.history.pop();
+                    let is_miller = pane.view_mode == atlas_model::settings::ViewMode::Miller;
+                    let root = pane.location.clone();
+                    (prev, len_before, is_miller, root)
+                }
+                _ => (None, 0, false, Location::RecycleBin),
+            };
+        let Some(loc) = prev else {
+            return;
+        };
+        let prev_miller = self.pop_miller_history_snapshot(tab_id, len_before);
+        if is_miller {
+            if let Some(snap) = prev_miller {
+                if let Some(root) = snap.columns.first().map(|c| c.location.clone()) {
+                    if root == current_root {
+                        self.apply_same_root_miller_history_step(tab_id, snap, NavKind::Back);
+                        return;
+                    }
+                    self.navigate_to_with_miller(tab_id, root, NavKind::Back, Some(snap));
+                    return;
+                }
+            }
         }
+        self.navigate_to_with_miller(tab_id, loc, NavKind::Back, None);
     }
 
     pub(crate) fn navigate_forward(&mut self, tab_id: TileId) {
-        let next = match self.state.pane_tree.tiles.get_mut(tab_id) {
-            Some(Tile::Pane(pane)) => pane.history_forward.pop(),
-            _ => None,
+        let Some(tab_id) = self.resolve_pane(tab_id) else {
+            return;
         };
-        if let Some(loc) = next {
-            self.navigate_to(tab_id, loc, NavKind::Forward);
+        let (next, len_before, is_miller, current_root) =
+            match self.state.pane_tree.tiles.get_mut(tab_id) {
+                Some(Tile::Pane(pane)) => {
+                    let len_before = pane.history_forward.len();
+                    let next = pane.history_forward.pop();
+                    let is_miller = pane.view_mode == atlas_model::settings::ViewMode::Miller;
+                    let root = pane.location.clone();
+                    (next, len_before, is_miller, root)
+                }
+                _ => (None, 0, false, Location::RecycleBin),
+            };
+        let Some(loc) = next else {
+            return;
+        };
+        let next_miller = self.pop_miller_forward_snapshot(tab_id, len_before);
+        if is_miller {
+            if let Some(snap) = next_miller {
+                if let Some(root) = snap.columns.first().map(|c| c.location.clone()) {
+                    if root == current_root {
+                        self.apply_same_root_miller_history_step(tab_id, snap, NavKind::Forward);
+                        return;
+                    }
+                    self.navigate_to_with_miller(tab_id, root, NavKind::Forward, Some(snap));
+                    return;
+                }
+            }
         }
+        self.navigate_to_with_miller(tab_id, loc, NavKind::Forward, None);
     }
 
     pub(crate) fn navigate_up(&mut self, tab_id: TileId) {
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(mount) = &self.vault_mount {
             if self
-                .tab_data_for(tab_id)
-                .and_then(|tab| tab.location.fs_dir())
+                .effective_pane_location(tab_id)
+                .as_ref()
+                .and_then(|loc| loc.fs_dir())
                 == Some(mount.path())
             {
                 if let Some(parent) = mount.root().parent() {
@@ -362,8 +752,8 @@ impl App {
             }
         }
         let parent = self
-            .tab_data_for(tab_id)
-            .and_then(|td| td.location.ascend());
+            .effective_pane_location(tab_id)
+            .and_then(|loc| loc.ascend());
         if let Some(loc) = parent {
             self.navigate_to(tab_id, loc, NavKind::Push);
         }

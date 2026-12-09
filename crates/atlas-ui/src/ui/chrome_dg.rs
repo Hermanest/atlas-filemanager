@@ -750,8 +750,8 @@ impl Element for DgChromeElement {
                         DgNavAction::Bookmark => {
                             this.activate_tab(pane_id);
                             if let Some(path) = this
-                                .tab_data_for(pane_id)
-                                .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))
+                                .effective_pane_location(pane_id)
+                                .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()))
                             {
                                 let name = path
                                     .file_name()

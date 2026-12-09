@@ -500,19 +500,9 @@ impl InspectorDgElement {
                 });
             }
 
-            // 2. Created
-            if let Ok(metadata) = std::fs::metadata(&entry.path) {
-                if let Ok(created) = metadata.created() {
-                    let formatted = format_date(created);
-                    items.push(DgMetadataItem {
-                        key: "Created".into(),
-                        value: formatted.clone(),
-                        tooltip: formatted,
-                    });
-                }
-            }
-
-            // 3. Modified
+            // 2. Modified (derived from already-enumerated entry metadata — never
+            //    call synchronous `std::fs::metadata` on the UI render thread, which
+            //    blocks indefinitely on sleeping NAS/UNC/cloud paths).
             if let Some(modified) = entry.modified {
                 let formatted = format_date(modified);
                 items.push(DgMetadataItem {
@@ -590,15 +580,11 @@ impl InspectorDgElement {
                 tooltip: format!("Path SHA-64: {}", path_hash),
             });
 
-            // 7. Permissions (Read / Write status)
-            let permissions_str: String = if let Ok(metadata) = std::fs::metadata(&entry.path) {
-                if metadata.permissions().readonly() {
-                    "Read-only (0o444)".into()
-                } else {
-                    "Read / Write (0o644)".into()
-                }
+            // 7. Permissions (cached from native enumeration; zero disk I/O on UI thread)
+            let permissions_str: String = if entry.readonly {
+                "Read-only (0o444)".into()
             } else {
-                "Standard (0o644)".into()
+                "Read / Write (0o644)".into()
             };
             items.push(DgMetadataItem {
                 key: "Permissions".into(),

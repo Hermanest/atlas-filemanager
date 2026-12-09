@@ -144,6 +144,32 @@ impl App {
                     ts.set_entries(next_entries.into());
                 });
             }
+            for column in &mut ts.miller.columns {
+                let mut col_changed = false;
+                let mut col_entries = column.entries.to_vec();
+                for entry in &mut col_entries {
+                    if entry.kind() == atlas_model::file_entry::FileKind::Dir {
+                        if let Some(&bytes) = updates.get(entry.path().as_path()) {
+                            if entry.size() != Some(bytes) {
+                                *entry = entry.with_size(Some(bytes));
+                                col_changed = true;
+                            }
+                        }
+                    }
+                }
+                if col_changed {
+                    if sort_col == atlas_model::file_entry::SortColumn::Size {
+                        atlas_core::fs::list::sort_entries(
+                            &mut col_entries,
+                            &sort_col,
+                            &sort_dir,
+                            folder_order,
+                        );
+                    }
+                    column.set_entries(col_entries.into());
+                    changed = true;
+                }
+            }
         }
         changed
     }
@@ -1125,8 +1151,27 @@ impl App {
                         {
                             let (column, c) = c;
                             c.has_excluded_items = has_excluded_items;
+                            let had_pending = c.pending_selection.is_some();
                             c.set_entries(entries.into());
                             c.load_state = LoadState::Loaded;
+                            if had_pending {
+                                if let Some(cursor) = c.selection.keyboard_cursor {
+                                    let scroll = self
+                                        .miller_scroll_handles
+                                        .entry((tab, column))
+                                        .or_default();
+                                    if let Some(position) = c
+                                        .visible_indices(&ts.filter, ts.show_files, ts.show_folders)
+                                        .iter()
+                                        .position(|i| *i == cursor)
+                                    {
+                                        scroll.scroll_to_item(
+                                            position,
+                                            gpui::ScrollStrategy::Nearest,
+                                        );
+                                    }
+                                }
+                            }
                             if let Some(idx) = self
                                 .pending_select
                                 .as_ref()

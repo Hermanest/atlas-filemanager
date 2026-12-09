@@ -5,6 +5,28 @@ use crate::location::Location;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Path-based selection snapshot for a Miller column, resilient to reordering
+/// or directory changes while navigating away and back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MillerPendingSelection {
+    pub selected_paths: Vec<std::path::PathBuf>,
+    pub cursor_path: Option<std::path::PathBuf>,
+}
+
+/// Snapshot of a single Miller column for Back/Forward navigation restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MillerColumnSnapshot {
+    pub location: Location,
+    pub selection: MillerPendingSelection,
+}
+
+/// Full Column View navigation state saved on the Back/Forward history stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MillerSnapshot {
+    pub columns: Vec<MillerColumnSnapshot>,
+    pub focused: usize,
+}
+
 /// One directory column in the Miller (columns) view.
 #[derive(Clone)]
 pub struct MillerColumn {
@@ -16,6 +38,8 @@ pub struct MillerColumn {
     /// Multi-selection state for this column (single-select for navigation,
     /// ctrl/shift for multi, rubber band populates `selected` set).
     pub selection: SelectionState,
+    /// Selection paths queued by history restore, applied once `entries` load.
+    pub pending_selection: Option<MillerPendingSelection>,
     visibility: Option<ColumnVisibility>,
 }
 
@@ -38,12 +62,86 @@ impl MillerColumn {
             op_id: 0,
             has_excluded_items: false,
             selection: SelectionState::default(),
+            pending_selection: None,
             visibility: None,
         }
     }
 
-    /// Preserve the selected paths when a watcher/rename refresh reorders a column.
+    /// Capture the currently selected paths (or queued pending selection if the
+    /// column has not finished loading yet).
+    pub fn capture_selection(&self) -> MillerPendingSelection {
+        if let Some(pending) = &self.pending_selection {
+            if self.entries.is_empty() {
+                return pending.clone();
+            }
+        }
+        let mut selected_indices: Vec<usize> = self.selection.selected.iter().copied().collect();
+        selected_indices.sort_unstable();
+        let selected_paths = selected_indices
+            .into_iter()
+            .filter_map(|idx| self.entries.get(idx).map(|entry| entry.path()))
+            .collect();
+        let cursor_path = self
+            .selection
+            .keyboard_cursor
+            .and_then(|idx| self.entries.get(idx))
+            .map(|entry| entry.path());
+        MillerPendingSelection {
+            selected_paths,
+            cursor_path,
+        }
+    }
+
+    /// Resolve a path-based selection snapshot against `self.entries`.
+    /// Returns the restored keyboard cursor index, if any.
+    pub fn apply_pending_selection(&mut self, pending: &MillerPendingSelection) -> Option<usize> {
+        let wanted: HashSet<&std::path::Path> = pending
+            .selected_paths
+            .iter()
+            .map(|path| path.as_path())
+            .collect();
+        self.selection.clear();
+        let mut first_matched: Option<usize> = None;
+        if !wanted.is_empty() {
+            for (idx, entry) in self.entries.iter().enumerate() {
+                let path = entry.path();
+                if wanted.contains(path.as_path()) {
+                    self.selection.selected.insert(idx);
+                    if first_matched.is_none() {
+                        first_matched = Some(idx);
+                    }
+                }
+            }
+        }
+        let cursor = pending
+            .cursor_path
+            .as_ref()
+            .and_then(|target| {
+                self.entries
+                    .iter()
+                    .position(|entry| entry.path() == *target)
+            })
+            .or(first_matched);
+        if let Some(idx) = cursor {
+            if self.selection.selected.is_empty() {
+                self.selection.selected.insert(idx);
+            }
+        }
+        self.selection.keyboard_cursor = cursor;
+        self.selection.selection_anchor = cursor;
+        self.selection.last_clicked_index = cursor;
+        cursor
+    }
+
+    /// Preserve the selected paths when a watcher/rename refresh reorders a column,
+    /// or apply any queued history selection when a restored column finishes loading.
     pub fn set_entries(&mut self, entries: Arc<[FileEntry]>) {
+        if let Some(pending) = self.pending_selection.take() {
+            self.entries = entries;
+            self.visibility = None;
+            self.apply_pending_selection(&pending);
+            return;
+        }
         let selected: HashSet<_> = self
             .selection
             .selected
@@ -132,6 +230,31 @@ impl MillerColumn {
 pub struct MillerState {
     pub columns: Vec<MillerColumn>,
     pub focused: usize,
+}
+
+impl MillerState {
+    /// Deepest open column location, representing the active directory hierarchy.
+    pub fn active_location(&self) -> Option<&Location> {
+        self.columns.last().map(|c| &c.location)
+    }
+
+    /// Snapshot all open columns, focus, and path-based selections for history.
+    pub fn capture_snapshot(&self) -> Option<MillerSnapshot> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        Some(MillerSnapshot {
+            columns: self
+                .columns
+                .iter()
+                .map(|col| MillerColumnSnapshot {
+                    location: col.location.clone(),
+                    selection: col.capture_selection(),
+                })
+                .collect(),
+            focused: self.focused.min(self.columns.len().saturating_sub(1)),
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -463,6 +586,10 @@ pub struct TabState {
     pub path_edit: PathEditState,
     pub search: SearchInPlaceState,
     pub miller: MillerState,
+    /// Parallel Back/Forward Column View snapshots aligned with
+    /// `TabData::history` and `TabData::history_forward`.
+    pub miller_history: Vec<Option<MillerSnapshot>>,
+    pub miller_history_forward: Vec<Option<MillerSnapshot>>,
     pub tree: TreeState,
     /// Width of the pane as of the last rendered frame, used to detect active
     /// resize and suppress layout thrashing in the grid view.
@@ -525,6 +652,8 @@ impl Default for TabState {
             path_edit: PathEditState::default(),
             search: SearchInPlaceState::default(),
             miller: MillerState::default(),
+            miller_history: Vec::new(),
+            miller_history_forward: Vec::new(),
             tree: TreeState::default(),
             last_pane_width: 0.0,
             last_pane_height: 0.0,
@@ -1891,6 +2020,71 @@ mod tests {
         assert_eq!(rows[2].1, 1);
         assert_eq!(rows[3].0.name, "file1.txt");
         assert_eq!(rows[3].1, 0);
+    }
+
+    #[test]
+    fn miller_snapshot_captures_hierarchy_and_restores_selections_across_reorders() {
+        let root_loc = Location::Directory(PathBuf::from("C:\\"));
+        let pf_loc = Location::Directory(PathBuf::from("C:\\Program Files"));
+        let atlas_loc = Location::Directory(PathBuf::from("C:\\Program Files\\Atlas"));
+
+        let mut col0 = MillerColumn::new(root_loc.clone());
+        col0.set_entries(Arc::from([
+            entry("C:\\Program Files", FileKind::Dir),
+            entry("C:\\Windows", FileKind::Dir),
+        ]));
+        col0.selection.select(0, &[0, 1], false, false);
+
+        let mut col1 = MillerColumn::new(pf_loc.clone());
+        col1.set_entries(Arc::from([
+            entry("C:\\Program Files\\Adobe", FileKind::Dir),
+            entry("C:\\Program Files\\Atlas", FileKind::Dir),
+        ]));
+        col1.selection.select(1, &[0, 1], false, false);
+
+        let mut col2 = MillerColumn::new(atlas_loc.clone());
+        col2.set_entries(Arc::from([
+            entry("C:\\Program Files\\Atlas\\atlas.exe", FileKind::File),
+            entry("C:\\Program Files\\Atlas\\LICENSE.txt", FileKind::File),
+        ]));
+        col2.selection.select(1, &[0, 1], false, false);
+
+        let miller = MillerState {
+            columns: vec![col0, col1, col2],
+            focused: 2,
+        };
+        assert_eq!(miller.active_location(), Some(&atlas_loc));
+
+        let snap = miller.capture_snapshot().expect("snapshot");
+        assert_eq!(snap.focused, 2);
+        assert_eq!(snap.columns.len(), 3);
+        assert_eq!(
+            snap.columns[0].selection.cursor_path,
+            Some(PathBuf::from("C:\\Program Files"))
+        );
+        assert_eq!(
+            snap.columns[1].selection.cursor_path,
+            Some(PathBuf::from("C:\\Program Files\\Atlas"))
+        );
+        assert_eq!(
+            snap.columns[2].selection.cursor_path,
+            Some(PathBuf::from("C:\\Program Files\\Atlas\\LICENSE.txt"))
+        );
+
+        // Restoring into an unloaded column preserves selection even if entries
+        // arrive in a different order (e.g. after sort change).
+        let mut restored = MillerColumn::new(atlas_loc);
+        restored.pending_selection = Some(snap.columns[2].selection.clone());
+        // Capturing again before load must not lose pending selection.
+        assert_eq!(restored.capture_selection(), snap.columns[2].selection);
+
+        restored.set_entries(Arc::from([
+            entry("C:\\Program Files\\Atlas\\LICENSE.txt", FileKind::File),
+            entry("C:\\Program Files\\Atlas\\atlas.exe", FileKind::File),
+        ]));
+        assert!(restored.pending_selection.is_none());
+        assert_eq!(restored.selection.keyboard_cursor, Some(0));
+        assert_eq!(restored.selection.selected, HashSet::from([0]));
     }
 }
 

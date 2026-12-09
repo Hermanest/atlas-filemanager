@@ -93,6 +93,7 @@ pub enum ShellMenuRequest {
     Dismiss { id: u64 },
     /// Build a throwaway menu for `path` only to load third-party handlers and
     /// seed the UI cache under `key`. Lowest priority; never blocks a real open.
+    #[allow(dead_code)]
     Prewarm { key: String, path: PathBuf },
 }
 
@@ -155,6 +156,7 @@ impl ShellMenuHandle {
 
     /// Seed the menu cache and load shell handlers ahead of the first right-click.
     /// Representative entries live in a temp dir created off the UI thread.
+    #[allow(dead_code)]
     pub fn prewarm(&self) {
         let handle = self.clone();
         let _ = std::thread::Builder::new()

@@ -311,9 +311,11 @@ impl App {
                     .await
                     .unwrap_or_default(),
                 Location::Archive { archive, inner } => tokio::task::spawn_blocking(move || {
-                    atlas_core::fs::archive::open(&archive)
+                    let mut entries = atlas_core::fs::archive::open(&archive)
                         .and_then(|p| p.list(&inner).ok())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    atlas_core::fs::list::sort_entries(&mut entries, &col, &dir, folder_order);
+                    entries
                 })
                 .await
                 .unwrap_or_default(),
@@ -360,9 +362,11 @@ impl App {
             let entries = if let Some(archive) = archive {
                 let inner = p.clone();
                 tokio::task::spawn_blocking(move || {
-                    atlas_core::fs::archive::open(&archive)
+                    let mut entries = atlas_core::fs::archive::open(&archive)
                         .and_then(|provider| provider.list(&inner).ok())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    atlas_core::fs::list::sort_entries(&mut entries, &col, &dir, folder_order);
+                    entries
                 })
                 .await
                 .unwrap_or_default()
@@ -401,7 +405,20 @@ impl App {
         let Some((path, kind, archive_root)) = entry else {
             return;
         };
-        let child_to_load = {
+        let before_snapshot = (!shift && !ctrl)
+            .then(|| self.capture_miller_snapshot(tile))
+            .flatten();
+        let before_effective = (!shift && !ctrl)
+            .then(|| self.effective_pane_location(tile))
+            .flatten();
+        let before_locations: Vec<Location> = self
+            .state
+            .tab_states
+            .get(&tile)
+            .map(|ts| ts.miller.columns.iter().map(|c| c.location.clone()).collect())
+            .unwrap_or_default();
+
+        let (child_to_load, keep_scroll_through, after_locations) = {
             let Some(ts) = self.state.tab_states.get_mut(&tile) else {
                 return;
             };
@@ -420,10 +437,9 @@ impl App {
             if shift || ctrl {
                 return;
             }
-            ts.miller.columns.truncate(column + 1);
             ts.selection.scroll_to_selected = true;
-            if kind == atlas_model::file_entry::FileKind::Dir {
-                let child_loc = if let Some(archive) = archive_root {
+            let next_child_loc = if kind == atlas_model::file_entry::FileKind::Dir {
+                Some(if let Some(archive) = archive_root {
                     // Dir inside an archive — navigate as virtual path.
                     Location::Archive {
                         archive,
@@ -431,29 +447,85 @@ impl App {
                     }
                 } else {
                     Location::Directory(path.clone())
-                };
-                ts.miller
-                    .columns
-                    .push(atlas_model::tab::MillerColumn::new(child_loc.clone()));
-                Some(child_loc)
+                })
             } else if atlas_core::fs::archive::is_archive_path(&path) {
-                let child_loc = Location::Archive {
+                Some(Location::Archive {
                     archive: path.clone(),
                     inner: std::path::PathBuf::new(),
-                };
-                ts.miller
-                    .columns
-                    .push(atlas_model::tab::MillerColumn::new(child_loc.clone()));
-                Some(child_loc)
+                })
             } else {
                 None
-            }
+            };
+
+            let (child_to_load, keep_scroll_through) = match next_child_loc {
+                Some(child_loc)
+                    if ts
+                        .miller
+                        .columns
+                        .get(column + 1)
+                        .is_some_and(|existing| existing.location == child_loc) =>
+                {
+                    let truncated_deeper = ts.miller.columns.len() > column + 2;
+                    ts.miller.columns.truncate(column + 2);
+                    if truncated_deeper {
+                        if let Some(child) = ts.miller.columns.get_mut(column + 1) {
+                            child.selection.clear();
+                        }
+                    }
+                    (None, column + 1)
+                }
+                Some(child_loc) => {
+                    ts.miller.columns.truncate(column + 1);
+                    ts.miller
+                        .columns
+                        .push(atlas_model::tab::MillerColumn::new(child_loc.clone()));
+                    (Some(child_loc), column)
+                }
+                None => {
+                    ts.miller.columns.truncate(column + 1);
+                    (None, column)
+                }
+            };
+            let after_locations = ts
+                .miller
+                .columns
+                .iter()
+                .map(|c| c.location.clone())
+                .collect::<Vec<_>>();
+            (child_to_load, keep_scroll_through, after_locations)
         };
+        if after_locations != before_locations {
+            let mut history_len = None;
+            let new_effective = after_locations.last().cloned();
+            if let Some(Tile::Pane(pane)) = self.state.pane_tree.tiles.get_mut(tile) {
+                let history_old = before_effective.unwrap_or_else(|| pane.location.clone());
+                if let Some(target_loc) = &new_effective {
+                    pane.breadcrumb_trail = match (history_old.fs_dir(), target_loc.fs_dir()) {
+                        (Some(old), Some(new)) => pane
+                            .breadcrumb_trail
+                            .as_ref()
+                            .filter(|trail| trail.starts_with(new))
+                            .cloned()
+                            .or_else(|| {
+                                (old != new && old.starts_with(new)).then(|| old.to_path_buf())
+                            }),
+                        _ => None,
+                    };
+                }
+                pane.history.push(history_old);
+                pane.history_forward.clear();
+                history_len = Some(pane.history.len());
+            }
+            if let Some(len) = history_len {
+                self.push_miller_history_snapshot(tile, len, before_snapshot, true);
+            }
+        }
         self.miller_scroll_handles
-            .retain(|(pane, col), _| *pane != tile || *col <= column);
+            .retain(|(pane, col), _| *pane != tile || *col <= keep_scroll_through);
         if let Some(child_loc) = child_to_load {
             self.spawn_miller_list(tile, child_loc);
         }
+        self.dirty_panes.insert(tile);
     }
 
     /// When the pane is in Miller view, the live selection is the focused

@@ -23,9 +23,21 @@ const RESTORE_WIN_E_ARG: &str = "--atlas-restore-win-e";
 const TARGET: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 const BACKUP: &str = r"Software\Atlas\Integration\WinE";
+const TARGET_OPEN: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command";
+const BACKUP_OPEN: &str = r"Software\Atlas\Integration\WinEOpen";
 const FOLDER_TARGET: &str = r"Software\Classes\Directory\shell\open\command";
 const FOLDER_BACKUP: &str = r"Software\Atlas\Integration\FolderOpen";
 const DELEGATE: &str = "DelegateExecute";
+
+/// Tell Windows Explorer to flush its cached shell-verb table immediately so
+/// Win+E and folder-open overrides take effect without restarting explorer.exe.
+fn notify_shell_assoc_changed() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null());
+    }
+}
 
 struct Key(HKEY);
 impl Drop for Key {
@@ -222,13 +234,43 @@ pub fn win_e_enabled() -> io::Result<bool> {
     else {
         return Ok(false);
     };
-    owned(&target, &backup)
+    let is_owned = owned(&target, &backup)?;
+    if is_owned {
+        // Upgrade path for installations that enabled Win+E before `shell\open\command`
+        // was also overridden alongside `shell\opennewwindow\command`.
+        let open_owned = match (Key::open(TARGET_OPEN, false)?, Key::open(BACKUP_OPEN, false)?) {
+            (Some(t), Some(b)) => owned(&t, &b).unwrap_or(false),
+            _ => false,
+        };
+        if !open_owned {
+            if let Ok(exe) = std::env::current_exe() {
+                if set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, true).is_ok() {
+                    notify_shell_assoc_changed();
+                }
+            }
+        }
+    }
+    Ok(is_owned)
 }
 pub fn set_win_e_enabled(enabled: bool) -> io::Result<()> {
     if is_packaged() {
         return win_e_helper::set_packaged_win_e_enabled(enabled);
     }
-    set_enabled_at(TARGET, BACKUP, &std::env::current_exe()?, None, enabled)
+    let exe = std::env::current_exe()?;
+    if enabled {
+        set_enabled_at(TARGET, BACKUP, &exe, None, true)?;
+        if let Err(err) = set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, true) {
+            let _ = set_enabled_at(TARGET, BACKUP, &exe, None, false);
+            return Err(err);
+        }
+    } else {
+        let r1 = set_enabled_at(TARGET, BACKUP, &exe, None, false);
+        let r2 = set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, false);
+        r1?;
+        r2?;
+    }
+    notify_shell_assoc_changed();
+    Ok(())
 }
 
 /// True when unpackaged Atlas currently owns `HKCU\Software\Classes\Directory\shell\open\command`
@@ -264,7 +306,9 @@ pub fn set_default_folder_handler_enabled(enabled: bool) -> io::Result<()> {
         &std::env::current_exe()?,
         Some("\"%1\""),
         enabled,
-    )
+    )?;
+    notify_shell_assoc_changed();
+    Ok(())
 }
 
 /// Must run before GUI/logging initialization in `atlas.exe`.
@@ -273,18 +317,22 @@ pub fn set_default_folder_handler_enabled(enabled: bool) -> io::Result<()> {
 /// - `--atlas-restore-win-e`: unpackaged Inno uninstall cleanup that restores
 ///   the original Win+E and Directory-open registry commands if Atlas owns them.
 pub fn try_run_helper() -> bool {
-    let Some(first) = std::env::args_os().nth(1) else {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
         return false;
-    };
-    if first == win_e_helper::HELPER_ARG {
-        win_e_helper::run_helper();
+    }
+    if args.iter().any(|arg| arg == win_e_helper::HELPER_ARG) {
+        let from_session = args.iter().any(|arg| arg == win_e_helper::SESSION_ARG);
+        win_e_helper::run_helper(from_session);
         return true;
     }
-    if first == RESTORE_WIN_E_ARG {
+    if args.iter().any(|arg| arg == RESTORE_WIN_E_ARG) {
         if !is_packaged() {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = set_enabled_at(TARGET, BACKUP, &exe, None, false);
+                let _ = set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, false);
                 let _ = set_enabled_at(FOLDER_TARGET, FOLDER_BACKUP, &exe, Some("\"%1\""), false);
+                notify_shell_assoc_changed();
             }
         }
         return true;

@@ -515,19 +515,12 @@ impl App {
             (hwnd_raw, dnd)
         };
 
-        // Pre-warm the shell-menu STA worker AFTER the first frames settle so
-        // third-party Explorer shell extensions (Google Drive, 7-Zip, …) do not
-        // contend for the Windows loader lock during startup.
+        // Spawn the idle shell-menu STA worker without eagerly prewarming third-party
+        // Explorer shell extensions (Google Drive, Adobe CoreSync, 7-Zip, ...) at
+        // startup; handlers load lazily on the first actual right-click so a buggy
+        // third-party COM extension can never crash Atlas during launch.
         #[cfg(windows)]
         let shell_menu = Some(crate::shell_menu::spawn());
-        #[cfg(windows)]
-        if let Some(handle) = &shell_menu {
-            let prewarm_handle = handle.clone();
-            rt.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                prewarm_handle.prewarm();
-            });
-        }
 
         // Extensions: move bundled seeding, retirement, and manifest/PATH scanning
         // off the startup critical path so frame 1 paints without sync disk I/O.

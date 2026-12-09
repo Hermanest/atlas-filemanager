@@ -18,8 +18,8 @@ impl App {
     pub(crate) fn open_location_finder_or_editor(&mut self) {
         let tile = self.state.focused_tile;
         let dir = self
-            .tab_data_for(tile)
-            .and_then(|td| td.location.fs_dir().map(|p| p.to_path_buf()));
+            .effective_pane_location(tile)
+            .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()));
         if let Some(dir) = dir {
             if let Some(tab) = self.state.tab_states.get_mut(&tile) {
                 tab.path_edit.editing = false;
@@ -69,8 +69,9 @@ impl App {
                 Action::NavigateUp(tab_id) => self.navigate_up(tab_id),
                 Action::EditLocation(tab_id) => {
                     if self
-                        .tab_data_for(tab_id)
-                        .and_then(|pane| pane.location.fs_dir())
+                        .effective_pane_location(tab_id)
+                        .as_ref()
+                        .and_then(|loc| loc.fs_dir())
                         .is_some()
                     {
                         self.activate_tab(tab_id);
@@ -78,8 +79,8 @@ impl App {
                         continue;
                     }
                     let path = self
-                        .tab_data_for(tab_id)
-                        .map(|pane| pane.location.display_path());
+                        .effective_pane_location(tab_id)
+                        .map(|loc| loc.display_path());
                     if let (Some(path), Some(tab_state)) =
                         (path, self.state.tab_states.get_mut(&tab_id))
                     {
@@ -899,15 +900,16 @@ impl App {
                     self.dirty_panes.insert(tile);
                 }
                 Action::SetSort { col, dir } => {
+                    let tile = self.state.focused_tile;
                     let mut folder_pref_write = None;
-                    if let Some(Tile::Pane(pane)) =
-                        self.state.pane_tree.tiles.get_mut(self.state.focused_tile)
-                    {
+                    let mut sort_update = None;
+                    if let Some(Tile::Pane(pane)) = self.state.pane_tree.tiles.get_mut(tile) {
                         pane.sort_col = col;
                         pane.sort_dir = dir;
                         let loc = pane.location.clone();
                         let sort_col = pane.sort_col.clone();
                         let sort_dir = pane.sort_dir.clone();
+                        let folder_order = pane.folder_order;
                         if let atlas_model::location::Location::Directory(path) = &loc {
                             folder_pref_write = Some((
                                 path.clone(),
@@ -920,7 +922,31 @@ impl App {
                                 },
                             ));
                         }
-                        self.dispatch_list(self.state.focused_tile, loc, sort_col, sort_dir);
+                        sort_update = Some((loc, sort_col, sort_dir, folder_order));
+                    }
+                    if let Some((loc, sort_col, sort_dir, folder_order)) = sort_update {
+                        // Re-sort flat entries, every open Miller column, and every
+                        // expanded Tree folder in place so Columns/Tree views update
+                        // immediately instead of staying on the old order.
+                        self.resort_entries_in_place(tile, &sort_col, &sort_dir, folder_order);
+                        let loading_miller: Vec<atlas_model::location::Location> = self
+                            .state
+                            .tab_states
+                            .get(&tile)
+                            .map(|ts| {
+                                ts.miller
+                                    .columns
+                                    .iter()
+                                    .filter(|c| c.load_state == atlas_model::tab::LoadState::Loading)
+                                    .map(|c| c.location.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for col_loc in loading_miller {
+                            self.spawn_miller_list(tile, col_loc);
+                        }
+                        self.dispatch_list(tile, loc, sort_col, sort_dir);
+                        self.dirty_panes.insert(tile);
                     }
                     self.save_folder_view_pref(folder_pref_write);
                 }

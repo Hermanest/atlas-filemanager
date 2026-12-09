@@ -11,7 +11,7 @@ use std::{
     process::Command,
     ptr::null,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
@@ -27,40 +27,56 @@ use windows_sys::Win32::{
     },
     System::{
         LibraryLoader::GetModuleHandleW,
+        SystemInformation::GetTickCount64,
         Threading::{CreateMutexW, CREATE_NO_WINDOW},
     },
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-            KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+            KEYEVENTF_KEYUP, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+            VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
             AllowSetForegroundWindow, CallNextHookEx, CreateWindowExW, DefWindowProcW,
             DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW, PostMessageW,
             PostQuitMessage, RegisterClassExW, SetWindowsHookExW, TranslateMessage,
-            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, HHOOK, HWND_MESSAGE,
+            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, HWND_MESSAGE,
             KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY,
-            WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_QUERYENDSESSION, WM_SYSKEYDOWN, WM_SYSKEYUP,
-            WNDCLASSEXW,
+            WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+            WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
         },
     },
 };
 
 pub(super) const HELPER_ARG: &str = "--atlas-win-e-helper";
+/// Passed when Atlas explicitly spawns the helper for the current session so it
+/// does not race a momentarily stale `StartupTask::State()` right after enabling.
+pub(super) const SESSION_ARG: &str = "--atlas-win-e-session";
 const STARTUP_TASK_ID: &str = "AtlasWinEHelper";
 const MUTEX_NAME: &str = r"Local\AtlasWinEHelperMutex_CuberLabs";
 const WINDOW_CLASS: &str = "AtlasWinEHelperWindow_CuberLabs";
 const WM_LAUNCH_ATLAS: u32 = WM_APP + 1;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
 const VK_E: u32 = b'E' as u32;
 /// Unassigned virtual key (same mask-key convention as AutoHotkey/PowerToys)
-/// injected while Win is held so releasing Win does not trigger the Start menu.
+/// injected while Win is still physically held so releasing Win does not open
+/// the Start menu. Sent asynchronously from `helper_wnd_proc`, NEVER inside
+/// `WH_KEYBOARD_LL`, to avoid `LowLevelHooksTimeout` silent unhooking.
 const VK_WIN_MASK: u16 = 0xE8;
 const ATLAS_MASK_EXTRA_INFO: usize = 0x4154_4C53_5745; // "ATLSWE"
 const LAUNCH_DEBOUNCE: Duration = Duration::from_millis(250);
-const HELPER_SYNC_TIMEOUT: Duration = Duration::from_millis(1500);
+const HELPER_SYNC_TIMEOUT: Duration = Duration::from_millis(4000);
 
 static HELPER_HWND: AtomicIsize = AtomicIsize::new(0);
+static HELPER_HOOK: AtomicIsize = AtomicIsize::new(0);
 static E_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+/// Tick timestamp (`GetTickCount64`) when LWIN/RWIN was last pressed (`0` = released).
+/// Only overrides `GetAsyncKeyState` within `TRACKED_WIN_GRACE_MS` so fast chords never
+/// race while missed key-ups across Lock Screen (`Win+L`) or UAC auto-heal immediately.
+static TRACKED_LWIN_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+static TRACKED_RWIN_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+const TRACKED_WIN_GRACE_MS: u64 = 200;
 static LAUNCH_TX: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 struct OwnedHandle(HANDLE);
@@ -69,17 +85,6 @@ impl Drop for OwnedHandle {
         if self.0 != 0 {
             unsafe {
                 CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-struct OwnedHook(HHOOK);
-impl Drop for OwnedHook {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe {
-                UnhookWindowsHookEx(self.0);
             }
         }
     }
@@ -139,7 +144,7 @@ fn find_helper_window() -> HWND {
 fn spawn_helper_process() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     Command::new(exe)
-        .arg(HELPER_ARG)
+        .args([HELPER_ARG, SESSION_ARG])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     Ok(())
@@ -323,14 +328,37 @@ impl WinEStateMachine {
     }
 }
 
+fn tracked_win_is_fresh(slot: &AtomicU64, now_ms: u64) -> bool {
+    let down_ms = slot.load(Ordering::Relaxed);
+    if down_ms == 0 {
+        return false;
+    }
+    if now_ms.saturating_sub(down_ms) <= TRACKED_WIN_GRACE_MS {
+        true
+    } else {
+        slot.store(0, Ordering::Relaxed);
+        false
+    }
+}
+
 fn current_modifiers() -> Modifiers {
     unsafe {
+        let now_ms = GetTickCount64();
+        let async_lwin = GetAsyncKeyState(i32::from(VK_LWIN)) < 0;
+        let async_rwin = GetAsyncKeyState(i32::from(VK_RWIN)) < 0;
+        let fresh_lwin = !async_lwin && tracked_win_is_fresh(&TRACKED_LWIN_DOWN_MS, now_ms);
+        let fresh_rwin = !async_rwin && tracked_win_is_fresh(&TRACKED_RWIN_DOWN_MS, now_ms);
         Modifiers {
-            win: GetAsyncKeyState(i32::from(VK_LWIN)) < 0
-                || GetAsyncKeyState(i32::from(VK_RWIN)) < 0,
-            ctrl: GetAsyncKeyState(i32::from(VK_CONTROL)) < 0,
-            alt: GetAsyncKeyState(i32::from(VK_MENU)) < 0,
-            shift: GetAsyncKeyState(i32::from(VK_SHIFT)) < 0,
+            win: async_lwin || async_rwin || fresh_lwin || fresh_rwin,
+            ctrl: GetAsyncKeyState(i32::from(VK_CONTROL)) < 0
+                || GetAsyncKeyState(i32::from(VK_LCONTROL)) < 0
+                || GetAsyncKeyState(i32::from(VK_RCONTROL)) < 0,
+            alt: GetAsyncKeyState(i32::from(VK_MENU)) < 0
+                || GetAsyncKeyState(i32::from(VK_LMENU)) < 0
+                || GetAsyncKeyState(i32::from(VK_RMENU)) < 0,
+            shift: GetAsyncKeyState(i32::from(VK_SHIFT)) < 0
+                || GetAsyncKeyState(i32::from(VK_LSHIFT)) < 0
+                || GetAsyncKeyState(i32::from(VK_RSHIFT)) < 0,
         }
     }
 }
@@ -382,28 +410,69 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let injected =
             (kb.flags & LLKHF_INJECTED) != 0 || kb.dwExtraInfo == ATLAS_MASK_EXTRA_INFO;
-        let mut machine = WinEStateMachine {
-            e_suppressed: E_SUPPRESSED.load(Ordering::Relaxed),
-        };
-        let action = machine.on_key(wparam as u32, kb.vkCode, injected, current_modifiers());
-        // Persist updated state BEFORE SendInput so synchronous re-entry sees it cleanly.
-        E_SUPPRESSED.store(machine.e_suppressed, Ordering::Relaxed);
-        match action {
-            HookAction::PassThrough => {}
-            HookAction::SwallowOnly => return 1,
-            HookAction::SwallowAndLaunch => {
-                send_win_mask_key();
-                let hwnd = HELPER_HWND.load(Ordering::Relaxed);
-                if hwnd != 0 {
-                    unsafe {
-                        PostMessageW(hwnd, WM_LAUNCH_ATLAS, 0, 0);
+        let msg = wparam as u32;
+        if !injected {
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if kb.vkCode == u32::from(VK_LWIN) {
+                if is_down {
+                    TRACKED_LWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                } else if is_up {
+                    TRACKED_LWIN_DOWN_MS.store(0, Ordering::Relaxed);
+                }
+            } else if kb.vkCode == u32::from(VK_RWIN) {
+                if is_down {
+                    TRACKED_RWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                } else if is_up {
+                    TRACKED_RWIN_DOWN_MS.store(0, Ordering::Relaxed);
+                }
+            } else if kb.vkCode == VK_E {
+                // If Win was released on a secure desktop (Win+L / UAC) while our hook
+                // wasn't called, clear any stale tracked flag when GetAsyncKeyState disagrees
+                // only if the last Win press wasn't just received.
+                let mut machine = WinEStateMachine {
+                    e_suppressed: E_SUPPRESSED.load(Ordering::Relaxed),
+                };
+                let action = machine.on_key(msg, kb.vkCode, false, current_modifiers());
+                E_SUPPRESSED.store(machine.e_suppressed, Ordering::Relaxed);
+                match action {
+                    HookAction::PassThrough => {}
+                    HookAction::SwallowOnly => return 1,
+                    HookAction::SwallowAndLaunch => {
+                        // NEVER call SendInput synchronously inside WH_KEYBOARD_LL: doing so
+                        // re-enters the hook chain and can hit LowLevelHooksTimeout (300 ms),
+                        // causing Windows to silently unhook us permanently. Post to our
+                        // message window so send_win_mask_key() runs right after we return.
+                        let hwnd = HELPER_HWND.load(Ordering::Relaxed);
+                        if hwnd != 0 {
+                            unsafe {
+                                PostMessageW(hwnd, WM_LAUNCH_ATLAS, 0, 0);
+                            }
+                        }
+                        return 1;
                     }
                 }
-                return 1;
             }
         }
     }
     unsafe { CallNextHookEx(0, code, wparam, lparam) }
+}
+
+fn reinstall_keyboard_hook() {
+    TRACKED_LWIN_DOWN_MS.store(0, Ordering::Relaxed);
+    TRACKED_RWIN_DOWN_MS.store(0, Ordering::Relaxed);
+    E_SUPPRESSED.store(false, Ordering::Relaxed);
+    let hinstance = unsafe { GetModuleHandleW(null()) };
+    let new_hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) };
+    if new_hook != 0 {
+        let prev = HELPER_HOOK.swap(new_hook, Ordering::AcqRel);
+        if prev != 0 {
+            unsafe {
+                UnhookWindowsHookEx(prev);
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn helper_wnd_proc(
@@ -414,10 +483,19 @@ unsafe extern "system" fn helper_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_LAUNCH_ATLAS => {
+            // Send the Start-menu mask key right outside the LL hook callback while Win is
+            // still physically held, then wake the background launcher thread.
+            send_win_mask_key();
             if let Some(tx) = LAUNCH_TX.get() {
                 let _ = tx.send(());
             }
             0
+        }
+        WM_POWERBROADCAST => {
+            if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                reinstall_keyboard_hook();
+            }
+            1
         }
         WM_CLOSE => {
             unsafe {
@@ -461,16 +539,19 @@ fn launch_atlas_window() {
 
 /// Entry point for `atlas.exe --atlas-win-e-helper`, invoked either by Windows
 /// at logon via `windows.startupTask` or by Atlas when the user enables Win+E.
-pub(super) fn run_helper() {
+pub(super) fn run_helper(from_session: bool) {
     if !super::is_packaged() {
         return;
     }
-    // Respect Windows Settings / Task Manager if the user explicitly disabled the task.
-    // Allow running when `DisabledByPolicy` because the user explicitly opted in for
-    // the current session from Atlas Settings.
-    if let Ok(state) = query_startup_task_state() {
-        if state == StartupTaskState::Disabled || state == StartupTaskState::DisabledByUser {
-            return;
+    // When Windows launches the helper at logon, respect Settings / Task Manager
+    // if the user disabled the startup task. When Atlas just spawned the helper
+    // explicitly for the active session (`from_session`), skip the immediate
+    // query so we never race a momentarily stale AppModel state cache.
+    if !from_session {
+        if let Ok(state) = query_startup_task_state() {
+            if state == StartupTaskState::Disabled || state == StartupTaskState::DisabledByUser {
+                return;
+            }
         }
     }
     let mutex_name = wide(MUTEX_NAME);
@@ -544,7 +625,7 @@ pub(super) fn run_helper() {
         HELPER_HWND.store(0, Ordering::Relaxed);
         return;
     }
-    let _hook = OwnedHook(hook);
+    HELPER_HOOK.store(hook, Ordering::Release);
 
     let mut msg: MSG = unsafe { zeroed() };
     while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
@@ -554,7 +635,12 @@ pub(super) fn run_helper() {
         }
     }
 
-    drop(_hook);
+    let active_hook = HELPER_HOOK.swap(0, Ordering::AcqRel);
+    if active_hook != 0 {
+        unsafe {
+            UnhookWindowsHookEx(active_hook);
+        }
+    }
     HELPER_HWND.store(0, Ordering::Relaxed);
     unsafe {
         UnregisterClassW(class_name.as_ptr(), hinstance);
@@ -670,5 +756,20 @@ mod tests {
             sm.on_key(WM_KEYUP, VK_E, false, Modifiers::default()),
             HookAction::PassThrough
         );
+    }
+
+    #[test]
+    fn tracked_win_grace_window_covers_fast_chords_and_auto_heals_stale_state() {
+        let slot = AtomicU64::new(0);
+        assert!(!tracked_win_is_fresh(&slot, 1_000));
+
+        slot.store(1_000, Ordering::Relaxed);
+        // Fast Win+E chord within grace window succeeds even before GetAsyncKeyState updates.
+        assert!(tracked_win_is_fresh(&slot, 1_050));
+        assert!(tracked_win_is_fresh(&slot, 1_200));
+
+        // After Lock Screen (Win+L) or UAC swallows Win key-up, stale state auto-clears.
+        assert!(!tracked_win_is_fresh(&slot, 1_500));
+        assert_eq!(slot.load(Ordering::Relaxed), 0);
     }
 }

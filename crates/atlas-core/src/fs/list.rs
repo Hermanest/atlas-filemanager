@@ -585,7 +585,7 @@ pub fn sort_entries(
     }
 
     // Pre-extract lowercased extensions once instead of O(N log N) allocations.
-    let exts: Vec<_> = if *col == SortColumn::Extension {
+    let exts: Vec<_> = if matches!(col, SortColumn::Extension | SortColumn::Kind) {
         entries.iter().map(FileEntry::extension).collect()
     } else {
         Vec::new()
@@ -612,10 +612,10 @@ pub fn sort_entries(
         }
 
         let ord = match col {
-            SortColumn::Name | SortColumn::Kind => natural_cmp(&a.name, &b.name),
+            SortColumn::Name => natural_cmp(&a.name, &b.name),
             SortColumn::Size => a.size().cmp(&b.size()),
             SortColumn::Modified => a.modified.cmp(&b.modified),
-            SortColumn::Extension => exts[ai].cmp(&exts[bi]),
+            SortColumn::Extension | SortColumn::Kind => exts[ai].cmp(&exts[bi]),
         }
         .then_with(|| natural_cmp(&a.name, &b.name))
         .then_with(|| a.name.cmp(&b.name))
@@ -984,5 +984,26 @@ mod tests {
         let single = entry_for_path(&link).await.unwrap();
         assert_eq!(single.kind(), FileKind::Dir);
         assert!(single.is_symlink());
+    }
+
+    #[test]
+    fn sort_by_kind_and_extension_orders_by_file_type_not_name() {
+        let mut by_kind = vec![
+            entry("alpha.zzz", FileKind::File),
+            entry("zeta.aaa", FileKind::File),
+            entry("middle.mmm", FileKind::File),
+        ];
+        sort_entries(&mut by_kind, &SortColumn::Kind, &SortDir::Asc, true);
+        let names_kind: Vec<&str> = by_kind.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names_kind, ["zeta.aaa", "middle.mmm", "alpha.zzz"]);
+
+        let mut by_ext = vec![
+            entry("alpha.zzz", FileKind::File),
+            entry("zeta.aaa", FileKind::File),
+            entry("middle.mmm", FileKind::File),
+        ];
+        sort_entries(&mut by_ext, &SortColumn::Extension, &SortDir::Asc, true);
+        let names_ext: Vec<&str> = by_ext.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names_ext, names_kind);
     }
 }

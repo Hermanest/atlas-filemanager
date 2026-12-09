@@ -2921,6 +2921,7 @@ impl App {
                 size: None,
                 modified: None,
                 extension: None,
+                readonly: false,
             }),
             ..SelectionSummary::default()
         })
@@ -3227,6 +3228,7 @@ pub struct SelectedEntry {
     pub size: Option<u64>,
     pub modified: Option<std::time::SystemTime>,
     pub extension: Option<String>,
+    pub readonly: bool,
 }
 
 fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSummary {
@@ -3268,6 +3270,7 @@ fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSum
             size: entry.size(),
             modified: entry.modified,
             extension: entry.extension().as_ref().map(ToString::to_string),
+            readonly: entry.is_readonly(),
         });
     }
     s

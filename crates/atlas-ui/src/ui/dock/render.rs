@@ -1814,28 +1814,29 @@ impl App {
         let mut tab_items = Vec::with_capacity(children.len());
 
         for pane_id in &children {
-            let (label, tag_color) = self
-                .tab_data_for(*pane_id)
-                .map(|t| {
-                    let tag_color = match &t.location {
+            let effective_loc = self.effective_pane_location(*pane_id);
+            let (label, tag_color) = effective_loc
+                .as_ref()
+                .map(|loc| {
+                    let tag_color = match loc {
                         Location::Tag(id) => self.state.tag_cache.def(*id).map(|def| def.color),
                         _ => None,
                     };
-                    let label = match &t.location {
+                    let label = match loc {
                         Location::Tag(id) => self.state.tag_cache.def(*id).map_or_else(
-                            || display_name(&t.location.display_path()),
+                            || display_name(&loc.display_path()),
                             |def| def.name.to_string(),
                         ),
-                        _ => display_name(&t.location.display_path()),
+                        _ => display_name(&loc.display_path()),
                     };
                     (label, tag_color)
                 })
                 .unwrap_or_else(|| (rust_i18n::t!("fallback_tab_title").to_string(), None));
             // Directories use the active icon pack (Shell / theme / Atlas art),
             // exactly like the sidebar and file rows.
-            let folder = self
-                .tab_data_for(*pane_id)
-                .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()));
+            let folder = effective_loc
+                .as_ref()
+                .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()));
             let icon_px = 18.0 * f32::from(window.rem_size()) / crate::ui::BASE_PX;
             let icon_tex = folder.and_then(|path| {
                 // Shell icons are per path, so Videos/Downloads/... get their
@@ -1851,13 +1852,11 @@ impl App {
                 self.maybe_request_file_icon(&file);
                 self.file_icon(&file).texture_for_size(icon_px)
             });
-            let icon =
-                self.tab_data_for(*pane_id)
-                    .map_or(AtlasIcon::Folder, |t| match &t.location {
-                        Location::RecycleBin => AtlasIcon::Trash,
-                        Location::Remote { .. } => AtlasIcon::Cloud,
-                        _ => AtlasIcon::Folder,
-                    });
+            let icon = effective_loc.as_ref().map_or(AtlasIcon::Folder, |loc| match loc {
+                Location::RecycleBin => AtlasIcon::Trash,
+                Location::Remote { .. } => AtlasIcon::Cloud,
+                _ => AtlasIcon::Folder,
+            });
 
             tab_items.push(crate::ui::views::tabs_bar_element::TabBarItem {
                 pane_id: *pane_id,

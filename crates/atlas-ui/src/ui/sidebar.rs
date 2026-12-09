@@ -2045,16 +2045,30 @@ fn sidebar_drop_zone(
     }
 }
 
+fn is_unc_network_path(path: &std::path::Path) -> bool {
+    let s = path.to_string_lossy();
+    (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\"))
+        || s.starts_with(r"\\?\UNC\")
+        || s.starts_with("//")
+}
+
 fn staged_file_meta(path: &std::path::Path) -> (FileKind, Option<String>) {
-    let kind = if path.is_dir() {
-        FileKind::Dir
-    } else {
-        FileKind::File
-    };
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.to_ascii_lowercase());
+    // Never run synchronous `stat()` on UNC/NAS paths during sidebar rendering.
+    let kind = if is_unc_network_path(path) {
+        if extension.is_none() {
+            FileKind::Dir
+        } else {
+            FileKind::File
+        }
+    } else if path.is_dir() {
+        FileKind::Dir
+    } else {
+        FileKind::File
+    };
     (kind, extension)
 }
 

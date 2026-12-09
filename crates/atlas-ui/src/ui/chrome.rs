@@ -207,19 +207,18 @@ impl App {
         muted: Hsla,
         border: Hsla,
     ) -> AnyElement {
-        let pane_archive_inner = self.tab_data_for(pane_id).and_then(|t| {
-            t.location
-                .as_archive()
+        let pane_location = self.effective_pane_location(pane_id);
+        let pane_archive_inner = pane_location.as_ref().and_then(|loc| {
+            loc.as_archive()
                 .map(|(archive, inner)| (archive.to_path_buf(), inner.to_path_buf()))
         });
-        let pane_location = self.tab_data_for(pane_id).map(|t| t.location.clone());
         let (can_back, can_forward, up_location, recent_locations, bookmark_target) = self
             .tab_data_for(pane_id)
             .map(|t| {
                 (
                     !t.history.is_empty(),
                     !t.history_forward.is_empty(),
-                    t.location.ascend(),
+                    pane_location.as_ref().and_then(Location::ascend),
                     self.recent_locations_for_pane(pane_id)
                         .into_iter()
                         .map(|loc| (self.resolved_location_label(&loc), loc))
@@ -240,9 +239,9 @@ impl App {
                     .and_then(|tab| tab.breadcrumb_trail.as_deref());
                 let segments =
                     std::sync::Arc::new(crate::ui::chrome_dg::path_with_ghost_segments(dir, trail));
-                let is_bookmarked = if let Some(path) = self
-                    .tab_data_for(pane_id)
-                    .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))
+                let is_bookmarked = if let Some(path) = pane_location
+                    .as_ref()
+                    .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()))
                 {
                     self.state
                         .profiles
@@ -445,7 +444,10 @@ impl App {
         };
         let mut seen = HashSet::new();
         let mut locations = Vec::new();
-        seen.insert(tab.location.clone());
+        seen.insert(
+            self.effective_pane_location(pane_id)
+                .unwrap_or_else(|| tab.location.clone()),
+        );
         for loc in tab
             .history
             .iter()
@@ -473,8 +475,8 @@ impl App {
 
     fn bookmark_target_for_pane(&self, pane_id: TabId) -> Option<BookmarkTarget> {
         let path = self
-            .tab_data_for(pane_id)
-            .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))?;
+            .effective_pane_location(pane_id)
+            .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()))?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

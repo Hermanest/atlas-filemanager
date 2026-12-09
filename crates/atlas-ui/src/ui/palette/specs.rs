@@ -2441,7 +2441,7 @@ impl App {
                 rust_i18n::t!("cmd_sort_type"),
                 "",
                 AtlasIcon::SortAscending,
-                Action::SortBy(atlas_model::file_entry::SortColumn::Kind),
+                Action::SortBy(atlas_model::file_entry::SortColumn::Extension),
             ),
             CommandDef::new(
                 "view.sort-reverse",

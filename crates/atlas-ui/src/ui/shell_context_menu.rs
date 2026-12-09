@@ -100,10 +100,21 @@ pub(crate) struct NativeMenuCache {
 #[cfg(windows)]
 const NATIVE_CACHE_MAX: usize = 64;
 
+fn is_unc_network_path(path: &std::path::Path) -> bool {
+    let s = path.to_string_lossy();
+    (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\"))
+        || s.starts_with(r"\\?\UNC\")
+        || s.starts_with("//")
+}
+
 /// Cache key for a selection: one token per path (`dir` or `.ext`), sorted.
-/// `None` for huge selections (avoids a stat per path).
+/// `None` for huge selections or network paths (avoids blocking UI-thread stats).
 #[cfg(windows)]
-fn native_cache_key(paths: &[PathBuf], background: bool) -> Option<String> {
+fn native_cache_key(
+    paths: &[PathBuf],
+    background: bool,
+    is_dir_fn: impl Fn(&std::path::Path) -> bool,
+) -> Option<String> {
     if background {
         return Some("bg".into());
     }
@@ -113,7 +124,7 @@ fn native_cache_key(paths: &[PathBuf], background: bool) -> Option<String> {
     let mut kinds: Vec<String> = paths
         .iter()
         .map(|p| {
-            if p.is_dir() {
+            if is_dir_fn(p) {
                 "dir".to_string()
             } else {
                 p.extension()
@@ -503,6 +514,30 @@ impl CtxRow {
 }
 
 impl App {
+    /// Determine whether `path` is a directory without running synchronous disk
+    /// `stat()` on UNC/NAS paths or already-listed entries during UI rendering.
+    fn path_is_dir_nonblocking(&self, path: &std::path::Path) -> bool {
+        if let Some(ts) = self.state.tab_states.get(&self.state.focused_tile) {
+            if let Some(entry) = ts.entries.iter().find(|e| e.path() == path) {
+                return entry.kind() == atlas_model::file_entry::FileKind::Dir;
+            }
+            for children in ts.tree.children.values() {
+                if let Some(entry) = children.iter().find(|e| e.path() == path) {
+                    return entry.kind() == atlas_model::file_entry::FileKind::Dir;
+                }
+            }
+            for col in &ts.miller.columns {
+                if let Some(entry) = col.entries.iter().find(|e| e.path() == path) {
+                    return entry.kind() == atlas_model::file_entry::FileKind::Dir;
+                }
+            }
+        }
+        if is_unc_network_path(path) {
+            return path.extension().is_none();
+        }
+        path.is_dir()
+    }
+
     /// Open the right-click menu for `paths` anchored at `anchor` (window-logical
     /// px). Sends a `Build` request to the shell worker (Windows).
     pub(crate) fn open_ctx_menu(
@@ -574,7 +609,7 @@ impl App {
 
         #[cfg(windows)]
         let cache_key = if loading {
-            native_cache_key(&paths, false)
+            native_cache_key(&paths, false, |p| self.path_is_dir_nonblocking(p))
         } else {
             None
         };
@@ -899,7 +934,7 @@ impl App {
             atlas_items = items;
         }
         if !state.background && !is_recycle_bin && !drive_root {
-            let single_dir = state.paths.len() == 1 && state.paths[0].is_dir();
+            let single_dir = state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
             if !single_dir {
                 atlas_items.retain(|(cmd, _)| {
                     !matches!(cmd, AtlasCmd::Paste) && {
@@ -928,10 +963,10 @@ impl App {
                 atlas_items.insert(2, (AtlasCmd::ProtectFolder, false));
             } else if !in_archive
                 && !state.paths.is_empty()
-                && state
-                    .paths
-                    .iter()
-                    .all(|p| !p.is_dir() && atlas_core::fs::archive::is_archive_path(p))
+                && state.paths.iter().all(|p| {
+                    !self.path_is_dir_nonblocking(p)
+                        && atlas_core::fs::archive::is_archive_path(p)
+                })
             {
                 // Place extraction actions right below Open on archive files.
                 atlas_items.insert(1, (AtlasCmd::ExtractHere, false));
@@ -2409,7 +2444,7 @@ impl App {
             }
             AtlasCmd::Paste => {
                 let dest = match menu_paths.as_slice() {
-                    [single] if single.is_dir() => Some(single.clone()),
+                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
                     _ => self
                         .state
                         .active_tab_data()
@@ -2422,7 +2457,7 @@ impl App {
             #[cfg(any(windows, target_os = "linux"))]
             AtlasCmd::PasteShortcut => {
                 let dest = match menu_paths.as_slice() {
-                    [single] if single.is_dir() => Some(single.clone()),
+                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
                     _ => self
                         .state
                         .active_tab_data()
@@ -2540,7 +2575,7 @@ impl App {
 
         #[cfg(windows)]
         let cache_key = if loading {
-            native_cache_key(&[], true)
+            native_cache_key(&[], true, |_| false)
         } else {
             None
         };

@@ -118,12 +118,13 @@ impl Panel for FilePanel {
                 let active_theme = app.state.profiles.active().theme.as_str();
                 let windows_theme = crate::ui::icons::is_windows_theme(active_theme);
 
-                let tab_data = app.tab_data_for(self.pane_id);
-                let path = tab_data
+                let effective_loc = app.effective_pane_location(self.pane_id);
+                let path = effective_loc
                     .as_ref()
-                    .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()));
-                let label = tab_data
-                    .map(|t| display_name(&t.location.display_path()))
+                    .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf()));
+                let label = effective_loc
+                    .as_ref()
+                    .map(|loc| display_name(&loc.display_path()))
                     .unwrap_or_else(|| rust_i18n::t!("fallback_tab_title").to_string());
 
                 let tex = if windows_theme {

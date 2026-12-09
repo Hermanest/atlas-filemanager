@@ -532,7 +532,9 @@ impl App {
                 atlas_model::file_entry::SortColumn::Modified,
             )),
             "view.sort-size" => Some(Action::SortBy(atlas_model::file_entry::SortColumn::Size)),
-            "view.sort-type" => Some(Action::SortBy(atlas_model::file_entry::SortColumn::Kind)),
+            "view.sort-type" => Some(Action::SortBy(
+                atlas_model::file_entry::SortColumn::Extension,
+            )),
             "view.sort-reverse" => Some(Action::ReverseSort),
             "view.group-none" => Some(Action::SetGroupBy(atlas_model::tab::GroupBy::None)),
             "view.group-date" => Some(Action::SetGroupBy(atlas_model::tab::GroupBy::Date)),
