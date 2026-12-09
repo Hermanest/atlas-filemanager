@@ -6,12 +6,13 @@
 //! Results flow through a dedicated `icon_tx / icon_rx` channel so RenderImage
 //! (a GPUI type) never touches atlas-model.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::RenderImage;
 
-use crate::icon_theme::{icon_key, IconState, MultiResIcon};
+use crate::icon_theme::{icon_key, IconState, IconThemeIndex, MultiResIcon};
 use atlas_model::file_entry::FileKind;
 
 use super::App;
@@ -21,7 +22,21 @@ pub(crate) const TIER_MEDIUM: u32 = 64;
 pub(crate) const TIER_LARGE: u32 = 128;
 pub(crate) const TIER_FULL: u32 = 256;
 
+/// One finished rasterization
+pub(crate) type IconResult = (String, PathBuf, Option<Arc<MultiResIcon>>);
+
 impl App {
+    /// Drop every rasterized theme icon after the icon theme changed and mark all panes dirty.
+    pub(crate) fn reset_icon_cache(&mut self) {
+        self.icon_cache.clear();
+        self.dirty_all_panes = true;
+    }
+
+    /// Apply drained rasterization results.
+    pub(crate) fn apply_icon_results(&mut self, results: Vec<IconResult>) -> bool {
+        apply_icon_results(&mut self.icon_cache, self.icon_theme.as_ref(), results)
+    }
+
     /// Enqueue a background rasterisation for `key` if not already cached.
     pub(crate) fn request_icon(&mut self, key: String) {
         if self.icon_cache.contains_key(&key) {
@@ -30,13 +45,7 @@ impl App {
         let Some(ref theme) = self.icon_theme else {
             return;
         };
-        let svg_path = if key == "/" {
-            theme.default_folder.clone()
-        } else if key.is_empty() {
-            theme.default_file.clone()
-        } else {
-            theme.svg_for_ext(&key).map(std::path::Path::to_path_buf)
-        };
+        let svg_path = theme.svg_for_key(&key).map(Path::to_path_buf);
         let Some(svg_path) = svg_path else {
             return;
         };
@@ -45,12 +54,13 @@ impl App {
 
         let icon_tx = self.icon_tx.clone();
         self.rt.spawn(async move {
+            let raster_path = svg_path.clone();
             let result: Option<Arc<MultiResIcon>> =
-                tokio::task::spawn_blocking(move || rasterize_multi(&svg_path))
+                tokio::task::spawn_blocking(move || rasterize_multi(&raster_path))
                     .await
                     .ok()
                     .flatten();
-            icon_tx.send((key, result)).ok();
+            icon_tx.send((key, svg_path, result)).ok();
         });
     }
 
@@ -168,6 +178,30 @@ pub(super) fn bleed_straight_edges(raw: &mut [u8], side: usize) {
     }
 }
 
+pub(crate) fn apply_icon_results(
+    cache: &mut HashMap<String, IconState>,
+    theme: Option<&IconThemeIndex>,
+    results: impl IntoIterator<Item = IconResult>,
+) -> bool {
+    let mut changed = false;
+    
+    for (key, svg_path, result) in results {
+        if theme.and_then(|theme| theme.svg_for_key(&key)) != Some(svg_path.as_path()) {
+            continue;
+        }
+        
+        let state = match result {
+            Some(tex) => IconState::Ready(tex),
+            None => IconState::Missing,
+        };
+        
+        cache.insert(key, state);
+        changed = true;
+    }
+    
+    changed
+}
+
 fn rasterize_tier(tree: &resvg::usvg::Tree, target_px: u32) -> Option<Arc<RenderImage>> {
     let svg_w = tree.size().width();
     let svg_h = tree.size().height();
@@ -235,6 +269,71 @@ pub fn rasterize(svg_path: &Path) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tiny_icon(v: u8) -> Arc<MultiResIcon> {
+        let buf = image::RgbaImage::from_raw(1, 1, vec![v, v, v, 255]).expect("1x1");
+        let tex = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        Arc::new(MultiResIcon::from_single(tex))
+    }
+
+    #[test]
+    fn icon_results_from_previous_theme_are_dropped() {
+        let theme = |svg: &str| {
+            IconThemeIndex::from_mappings(HashMap::from([("rs".to_string(), PathBuf::from(svg))]))
+                .expect("non-empty mappings")
+        };
+        let (old_theme, new_theme) = (theme("/old/rust.svg"), theme("/new/rust.svg"));
+        let (old_icon, new_icon) = (tiny_icon(1), tiny_icon(2));
+        let mut cache = HashMap::new();
+
+        // The new theme is active; the old theme's raster for "rs" was still in
+        // flight and lands after the new one. It must not overwrite it.
+        assert!(apply_icon_results(
+            &mut cache,
+            Some(&new_theme),
+            vec![
+                (
+                    "rs".to_string(),
+                    "/new/rust.svg".into(),
+                    Some(new_icon.clone())
+                ),
+                (
+                    "rs".to_string(),
+                    "/old/rust.svg".into(),
+                    Some(old_icon.clone())
+                ),
+            ],
+        ));
+        match cache.get("rs") {
+            Some(IconState::Ready(tex)) => assert!(Arc::ptr_eq(tex, &new_icon)),
+            _ => panic!("current theme's raster must be cached"),
+        }
+
+        // Only stale results: nothing changed, so no repaint is requested.
+        assert!(!apply_icon_results(
+            &mut cache,
+            Some(&new_theme),
+            vec![(
+                "rs".to_string(),
+                "/old/rust.svg".into(),
+                Some(old_icon.clone())
+            )],
+        ));
+        // Switching back to no theme drops everything still in flight.
+        assert!(!apply_icon_results(
+            &mut cache,
+            None,
+            vec![("rs".to_string(), "/new/rust.svg".into(), Some(new_icon))],
+        ));
+        // A current failure is recorded so it is not re-requested forever.
+        let mut cache = HashMap::new();
+        assert!(apply_icon_results(
+            &mut cache,
+            Some(&old_theme),
+            vec![("rs".to_string(), "/old/rust.svg".into(), None)],
+        ));
+        assert!(matches!(cache.get("rs"), Some(IconState::Missing)));
+    }
 
     #[test]
     fn test_rasterize_dimensions_and_clean_edges() {

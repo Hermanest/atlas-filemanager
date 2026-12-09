@@ -496,7 +496,7 @@ impl App {
     /// one VSCode themes use). Callers re-list affected dirs to re-warm the cache.
     pub(crate) fn apply_profile_icons(&mut self) {
         self.icon_theme = self.icon_theme_for_active_profile();
-        self.icon_cache.clear();
+        self.reset_icon_cache();
     }
 
     /// Record icon mappings just produced by an extension into the active profile,

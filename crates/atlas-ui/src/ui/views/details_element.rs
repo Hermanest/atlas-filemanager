@@ -584,6 +584,7 @@ impl Element for DetailsBodyElement {
                 ring.touch_flags(
                     row_i, shape_key, b.selected, b.cursor, b.hovered, b.flashing, b.odd, b.dimmed,
                 );
+                ring.refresh_icon(row_i, shape_key, b.icon_tex.as_ref(), b.fallback_icon_path);
             }
             crate::perf::time_us(
                 "details.ring.sync",
