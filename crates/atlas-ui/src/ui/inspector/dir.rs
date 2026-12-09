@@ -15,16 +15,15 @@ impl App {
             if self.thumb_textures.contains_key(path) {
                 continue;
             }
-            let is_image = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| atlas_model::preview_cache::is_image_ext(&e.to_ascii_lowercase()));
+            let core_thumbnail = atlas_core::fs::preview::registry()
+                .for_path(path)
+                .supports_thumbnail();
             #[cfg(target_os = "windows")]
-            if !is_image {
+            if !core_thumbnail {
                 self.request_shell_thumbnail(path);
                 continue;
             }
-            let _ = is_image;
+            let _ = core_thumbnail;
             self.request_thumbnail(path);
         }
     }
@@ -264,7 +263,7 @@ impl App {
 /// Kept small on purpose: a crowded ring hides the picture in front.
 pub(in crate::ui::inspector) const RING_LIMIT: usize = 7;
 
-/// Files of a folder preview that have a real picture to show (images, videos).
+/// Files of a folder preview that have a real picture to show (images, videos, 3D models).
 pub(in crate::ui::inspector) fn dir_media_paths(
     entries: &[atlas_model::preview_cache::DirPreviewEntry],
 ) -> Vec<&PathBuf> {
@@ -272,11 +271,9 @@ pub(in crate::ui::inspector) fn dir_media_paths(
         .iter()
         .filter(|e| {
             !e.is_dir
-                && e.extension.as_deref().is_some_and(|ext| {
-                    let ext = ext.to_ascii_lowercase();
-                    atlas_model::preview_cache::is_image_ext(&ext)
-                        || atlas_model::preview_cache::is_video_ext(&ext)
-                })
+                && atlas_core::fs::preview::registry()
+                    .for_path(&e.path)
+                    .supports_static_preview()
         })
         .map(|e| &e.path)
         .take(RING_LIMIT)

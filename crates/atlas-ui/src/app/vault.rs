@@ -743,14 +743,12 @@ impl App {
         let Some(s) = d.session.take() else {
             return;
         };
-        let is_image =
-            s.entry(&id)
-                .and_then(|entry| {
-                    Path::new(&entry.name).extension()?.to_str().map(|ext| {
-                        atlas_model::preview_cache::is_image_ext(&ext.to_ascii_lowercase())
-                    })
-                })
-                .unwrap_or(false);
+        let is_image = s.entry(&id).is_some_and(|entry| {
+            atlas_core::fs::preview::registry()
+                .for_path(&entry.name)
+                .id()
+                == "image"
+        });
         d.control = Control::default();
         self.run_vault_job(move || {
             match s.read(

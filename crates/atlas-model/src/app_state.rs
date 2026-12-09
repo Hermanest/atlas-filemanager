@@ -439,7 +439,10 @@ impl AppState {
         self.tab_states.get(&self.focused_tile)
     }
 
-    pub fn active_preview_request(&self) -> Option<crate::preview_cache::PreviewRequest> {
+    pub fn active_preview_request(
+        &self,
+        previews: &crate::previewer::PreviewRegistry,
+    ) -> Option<crate::preview_cache::PreviewRequest> {
         use crate::preview_cache::{MultiPreviewKey, PreviewRequest, MULTI_PREVIEW_LIMIT};
 
         let tab = self.focused_tile;
@@ -480,10 +483,8 @@ impl AppState {
         for entry in selected {
             entry.path().hash(&mut hasher);
             let is_thumbable = entry.extension().as_deref().is_some_and(|ext| {
-                crate::preview_cache::is_image_ext(ext)
-                    || crate::preview_cache::is_audio_ext(ext)
-                    || crate::preview_cache::is_model_ext(ext)
-                    || crate::preview_cache::is_video_ext(ext)
+                let previewer = previews.for_ext(ext);
+                previewer.supports_thumbnail() || previewer.supports_static_preview()
             });
             if paths.len() < MULTI_PREVIEW_LIMIT && is_thumbable {
                 paths.push(entry.path().clone());
@@ -715,8 +716,39 @@ mod tests {
     use super::AppState;
     use crate::file_entry::{FileEntry, FileKind};
     use crate::preview_cache::{PreviewRequest, MULTI_PREVIEW_LIMIT};
+    use crate::previewer::{PreviewRegistry, Previewer};
     use crate::settings::Settings;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    struct FakePreviewer(&'static [&'static str], bool);
+
+    impl Previewer for FakePreviewer {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn extensions(&self) -> &'static [&'static str] {
+            self.0
+        }
+
+        fn preview<'a>(&'a self, _path: &'a Path) -> crate::previewer::PreviewFuture<'a> {
+            Box::pin(async { crate::preview_cache::PreviewResult::Binary { size: 0 } })
+        }
+
+        fn supports_thumbnail(&self) -> bool {
+            self.1
+        }
+    }
+
+    fn previews() -> PreviewRegistry {
+        let mut previews = PreviewRegistry::new(Arc::new(FakePreviewer(&[], false)));
+        previews
+            .register(Arc::new(FakePreviewer(&["png", "jpg"], true)))
+            .unwrap();
+
+        previews
+    }
 
     #[test]
     fn recently_closed_tabs_are_bounded_and_keep_full_data_in_lifo_order() {
@@ -814,7 +846,9 @@ mod tests {
         // Selection order is scrambled; thumbnails still follow visible order.
         tab.selection.selected.extend((0..total).rev());
 
-        let Some(PreviewRequest::Multiple { key, paths }) = state.active_preview_request() else {
+        let Some(PreviewRequest::Multiple { key, paths }) =
+            state.active_preview_request(&previews())
+        else {
             panic!("expected a multi-preview request");
         };
         assert_eq!(key.selected_count, total);
@@ -853,7 +887,7 @@ mod tests {
             tab.view_mode = ViewMode::Tree;
         }
         assert_eq!(
-            state.active_preview_request(),
+            state.active_preview_request(&previews()),
             Some(PreviewRequest::Single("nested.jpg".into()))
         );
         assert_eq!(state.selected_paths(), [PathBuf::from("nested.jpg")]);
@@ -871,7 +905,7 @@ mod tests {
             tab.view_mode = ViewMode::Miller;
         }
         assert_eq!(
-            state.active_preview_request(),
+            state.active_preview_request(&previews()),
             Some(PreviewRequest::Single("column.jpg".into()))
         );
         assert_eq!(state.selected_paths(), [PathBuf::from("column.jpg")]);
@@ -884,7 +918,9 @@ mod tests {
         tab.set_entries(vec![entry("photo.png"), entry("notes.txt"), entry("other.jpg")].into());
         tab.selection.selected.extend([0, 1, 2]);
 
-        let Some(PreviewRequest::Multiple { paths, .. }) = state.active_preview_request() else {
+        let Some(PreviewRequest::Multiple { paths, .. }) =
+            state.active_preview_request(&previews())
+        else {
             panic!("expected a multi-preview request");
         };
         assert_eq!(

@@ -2,12 +2,9 @@ use std::path::PathBuf;
 
 use atlas_model::app_state::BgResult;
 use atlas_model::pane::TabId;
-use atlas_model::preview_cache::{
-    is_audio_ext, is_image_ext, DirPreviewEntry, PreviewResult, DIR_PREVIEW_LIMIT,
-};
+use atlas_model::preview_cache::{DirPreviewEntry, PreviewResult, DIR_PREVIEW_LIMIT};
 
-use super::markdown::{is_markdown_ext, parse_markdown};
-use super::text::highlight_text;
+use super::registry;
 use super::MAX_TEXT_BYTES;
 
 pub async fn load_archive_preview(
@@ -36,15 +33,10 @@ pub async fn load_archive_preview(
                 Ok(r) => r,
                 Err(e) => return PreviewResult::Error(e.to_string()),
             };
-            let cap = if matches!(ext.as_str(), "csv" | "tsv") {
-                2 * 1024 * 1024
-            } else if ext == "docx" {
-                32 * 1024 * 1024
-            } else if is_image_ext(&ext) {
-                16 * 1024 * 1024
-            } else {
-                MAX_TEXT_BYTES
-            };
+
+            let previewer = registry().for_ext(&ext);
+            let cap = previewer.preview_max_bytes(&ext).unwrap_or(MAX_TEXT_BYTES);
+
             let mut buf = Vec::with_capacity(cap.min(1024 * 1024));
             let mut tmp = [0u8; 65536];
             loop {
@@ -60,7 +52,13 @@ pub async fn load_archive_preview(
                     Err(e) => return PreviewResult::Error(e.to_string()),
                 }
             }
-            bytes_to_preview(buf, &ext)
+
+            previewer
+                .preview_bytes(&buf, &ext)
+                .or_else(|| registry().fallback().preview_bytes(&buf, &ext))
+                .unwrap_or(PreviewResult::Binary {
+                    size: buf.len() as u64,
+                })
         })
         .await
         .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
@@ -73,79 +71,9 @@ pub async fn load_archive_preview(
     });
 }
 
-fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
-    if ext == "docx" {
-        super::document::preview_docx_reader(std::io::Cursor::new(bytes), "")
-    } else if matches!(ext, "csv" | "tsv") {
-        crate::ext::runner::delimited_bytes(
-            &bytes,
-            if ext == "tsv" { b'\t' } else { b',' },
-            bytes.len() >= 2 * 1024 * 1024,
-        )
-    } else if is_image_ext(ext) {
-        match image::load_from_memory(&bytes) {
-            Ok(img) => {
-                let original_width = img.width() as usize;
-                let original_height = img.height() as usize;
-                let img =
-                    img.thumbnail(super::MAX_IMAGE_PREVIEW_EDGE, super::MAX_IMAGE_PREVIEW_EDGE);
-                let rgba = img.to_rgba8();
-                let (width, height) = rgba.dimensions();
-                PreviewResult::Image {
-                    rgba: rgba.into_raw(),
-                    width: width as usize,
-                    height: height as usize,
-                    original_width,
-                    original_height,
-                    exif: Vec::new(),
-                }
-            }
-            Err(e) => PreviewResult::Error(e.to_string()),
-        }
-    } else if is_markdown_ext(ext) {
-        if bytes.len() > MAX_TEXT_BYTES {
-            return PreviewResult::Binary {
-                size: bytes.len() as u64,
-            };
-        }
-        match String::from_utf8(bytes) {
-            Ok(source) => {
-                let blocks = parse_markdown(&source);
-                PreviewResult::Markdown {
-                    blocks,
-                    source,
-                    base_uri: String::new(),
-                }
-            }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
-            },
-        }
-    } else if ext == "pdf" || is_audio_ext(ext) {
-        PreviewResult::Binary {
-            size: bytes.len() as u64,
-        }
-    } else {
-        if bytes.len() > MAX_TEXT_BYTES {
-            return PreviewResult::Binary {
-                size: bytes.len() as u64,
-            };
-        }
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                let lines = highlight_text(&text, ext);
-                PreviewResult::Text { lines, text }
-            }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
-            },
-        }
-    }
-}
-
 /// Listing preview for an archive file: root entries (dirs first) plus totals
 /// over the whole tree, walked breadth-first with an entry budget.
-pub(crate) fn preview_archive_listing(archive: &std::path::Path) -> PreviewResult {
+pub(super) fn preview_archive_listing(archive: &std::path::Path) -> PreviewResult {
     const WALK_BUDGET: usize = 20_000;
     if super::is_cloud_placeholder(archive) {
         return super::offline_preview();

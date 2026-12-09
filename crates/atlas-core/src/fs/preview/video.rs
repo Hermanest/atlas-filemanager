@@ -5,11 +5,39 @@ use std::path::Path;
 use std::process::Command;
 
 use atlas_model::preview_cache::PreviewResult;
+use atlas_model::previewer::{PreviewFuture, Previewer};
 
 #[cfg(target_os = "linux")]
 use super::MAX_IMAGE_PREVIEW_EDGE;
 
-pub(super) fn preview_video(path: &Path) -> PreviewResult {
+pub(super) struct VideoPreviewer;
+
+impl Previewer for VideoPreviewer {
+    fn id(&self) -> &'static str {
+        "video"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &[
+            "mp4", "mkv", "mov", "webm", "avi", "flv", "wmv", "m4v", "mpeg", "mpg", "3gp", "ts",
+            "mts", "m2ts", "vob", "asf",
+        ]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(super::decode_blocking(path, preview_video))
+    }
+
+    fn supports_static_preview(&self) -> bool {
+        true
+    }
+
+    fn renders_via_temp_files(&self) -> bool {
+        true
+    }
+}
+
+fn preview_video(path: &Path) -> PreviewResult {
     if super::is_cloud_placeholder(path) {
         return super::offline_preview();
     }

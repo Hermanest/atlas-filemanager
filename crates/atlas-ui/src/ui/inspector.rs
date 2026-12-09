@@ -156,7 +156,9 @@ fn preview_fingerprint(app: &App) -> u64 {
         .hash(&mut hasher);
     app.preview_visible_for_focused().hash(&mut hasher);
     if app.preview_visible_for_focused() {
-        app.state.active_preview_request().hash(&mut hasher);
+        app.state
+            .active_preview_request(atlas_core::fs::preview::registry())
+            .hash(&mut hasher);
     }
 
     if let Some(tab_data) = app.state.active_tab_data() {
@@ -385,7 +387,9 @@ impl App {
             self.cancel_pending_preview();
             return;
         }
-        let request = self.state.active_preview_request();
+        let request = self
+            .state
+            .active_preview_request(atlas_core::fs::preview::registry());
         let Some(request) = request else {
             self.cancel_pending_preview();
             self.state.clear_preview(tab);
@@ -427,7 +431,11 @@ impl App {
         }
         if self.state.focused_tile != tab
             || !self.preview_visible_for_focused()
-            || self.state.active_preview_request().as_ref() != Some(&request)
+            || self
+                .state
+                .active_preview_request(atlas_core::fs::preview::registry())
+                .as_ref()
+                != Some(&request)
         {
             self.cancel_pending_preview();
             return;
@@ -542,11 +550,7 @@ impl App {
             let _ = tx.send(atlas_model::app_state::BgResult::PreviewReady { tab, path, result });
         } else {
             #[cfg(windows)]
-            if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| atlas_model::preview_cache::is_video_ext(&e.to_lowercase()))
-            {
+            if prefers_shell_preview(&path) {
                 // Explorer's thumbnail cache is near-instant; ffmpeg is the fallback.
                 self.rt.spawn(async move {
                     let p = path.clone();
@@ -630,11 +634,11 @@ impl App {
                 images: Vec::with_capacity(paths.len()),
             },
         );
-        for (index, path) in paths.into_iter().enumerate() {
+        for path in paths {
             let tx = self.tx.clone();
             let key = key.clone();
             self.rt.spawn(async move {
-                atlas_core::fs::preview::load_multi_thumbnail(tab, key, index, path, tx).await;
+                atlas_core::fs::preview::load_multi_thumbnail(tab, key, path, tx).await;
             });
         }
     }
@@ -1627,6 +1631,13 @@ fn wrap_preview_error(msg: &str) -> Vec<String> {
     lines
 }
 
+/// Pictures core has no fast thumbnail for (videos).
+#[cfg(windows)]
+fn prefers_shell_preview(path: &std::path::Path) -> bool {
+    let previewer = atlas_core::fs::preview::registry().for_path(path);
+    previewer.supports_static_preview() && !previewer.supports_thumbnail()
+}
+
 #[cfg(test)]
 mod tests {
     use super::wrap_preview_error;
@@ -1770,7 +1781,7 @@ fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSum
         if entry
             .extension()
             .as_deref()
-            .is_some_and(atlas_model::preview_cache::is_image_ext)
+            .is_some_and(|ext| atlas_core::fs::preview::registry().for_ext(ext).id() == "image")
         {
             s.image_count += 1;
         }

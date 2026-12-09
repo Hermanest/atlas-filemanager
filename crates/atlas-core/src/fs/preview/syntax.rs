@@ -2274,6 +2274,38 @@ pub fn tokenize_document<'a>(text: &'a str, ext: &str) -> Vec<Vec<(TokenKind, &'
         .collect()
 }
 
+/// Syntax-highlighted spans resolved by file extension using the zero-dependency syntax lexer.
+pub(super) fn highlight_text(text: &str, ext: &str) -> Vec<([u8; 4], String)> {
+    let mut result = Vec::new();
+    let lines = tokenize_document(text, ext);
+    for line in lines.into_iter().take(2000) {
+        for (kind, tok) in line {
+            if tok.is_empty() {
+                continue;
+            }
+            let color = match kind {
+                TokenKind::Keyword => [0x56, 0x9c, 0xd6, 0xff], // Blue/Cyan
+                TokenKind::Type => [0x4e, 0xc9, 0xb0, 0xff],    // Teal
+                TokenKind::String => [0xce, 0x91, 0x78, 0xff],  // Green/Tan
+                TokenKind::Number => [0xb5, 0xce, 0xa8, 0xff],  // Light Green/Gold
+                TokenKind::Comment => [0x6a, 0x99, 0x55, 0xff], // Green/Muted
+                TokenKind::Preprocessor => [0xc5, 0x86, 0xc0, 0xff], // Magenta
+                TokenKind::Symbol => [0xd4, 0xd4, 0xd4, 0xff],  // Subtle
+                TokenKind::DiffAdd => [0x34, 0xc7, 0x59, 0xff],
+                TokenKind::DiffRemove => [0xff, 0x3b, 0x30, 0xff],
+                TokenKind::DiffHeader => [0x00, 0x7a, 0xff, 0xff],
+                TokenKind::LogError => [0xff, 0x3b, 0x30, 0xff],
+                TokenKind::LogWarn => [0xff, 0x9f, 0x0a, 0xff],
+                TokenKind::LogInfo => [0x62, 0x62, 0x68, 0xff],
+                _ => [0xd4, 0xd4, 0xd4, 0xff],
+            };
+            result.push((color, tok.to_string()));
+        }
+        result.push(([0, 0, 0, 0], "\n".to_string()));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

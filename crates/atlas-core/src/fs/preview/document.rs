@@ -3,6 +3,50 @@ use std::io::{Read, Seek};
 use std::path::Path;
 
 use atlas_model::preview_cache::PreviewResult;
+use atlas_model::previewer::{PreviewFuture, Previewer};
+
+const CSV_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+pub(super) struct DocumentPreviewer;
+
+impl Previewer for DocumentPreviewer {
+    fn id(&self) -> &'static str {
+        "document"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &[
+            "docx", "csv", "tsv", "xls", "xlsx", "ods", "pptx", "psd", "psb",
+        ]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(super::decode_blocking(
+            path,
+            crate::ext::runner::native_document_preview,
+        ))
+    }
+
+    fn preview_bytes(&self, bytes: &[u8], ext: &str) -> Option<PreviewResult> {
+        match ext {
+            "docx" => Some(preview_docx_reader(std::io::Cursor::new(bytes), "")),
+            "csv" | "tsv" => Some(crate::ext::runner::delimited_bytes(
+                bytes,
+                if ext == "tsv" { b'\t' } else { b',' },
+                bytes.len() >= CSV_MAX_BYTES,
+            )),
+            _ => None,
+        }
+    }
+
+    fn preview_max_bytes(&self, ext: &str) -> Option<usize> {
+        match ext {
+            "docx" => Some(32 * 1024 * 1024),
+            "csv" | "tsv" => Some(CSV_MAX_BYTES),
+            _ => None,
+        }
+    }
+}
 
 const MAX_DOCUMENT_XML: u64 = 8 * 1024 * 1024;
 const MAX_BLOCKS: usize = 200;
@@ -17,7 +61,7 @@ pub(crate) fn preview_docx(path: &Path) -> PreviewResult {
     }
 }
 
-pub(super) fn preview_docx_reader(reader: impl Read + Seek, title: &str) -> PreviewResult {
+fn preview_docx_reader(reader: impl Read + Seek, title: &str) -> PreviewResult {
     match read_blocks(reader) {
         Ok(mut blocks) => {
             let truncated = blocks.len() > MAX_BLOCKS;

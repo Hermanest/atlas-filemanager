@@ -2155,8 +2155,9 @@ fn prime_drop_zone_thumbnails(app: &mut AtlasApp, paths: &[PathBuf], windows_the
             continue;
         }
         if extension.as_deref().is_some_and(|ext| {
-            atlas_model::preview_cache::is_image_ext(ext)
-                || atlas_model::preview_cache::is_audio_ext(ext)
+            atlas_core::fs::preview::registry()
+                .for_ext(ext)
+                .supports_thumbnail()
         }) {
             app.request_thumbnail(path);
         } else {

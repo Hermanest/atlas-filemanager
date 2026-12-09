@@ -1,14 +1,31 @@
 use std::path::Path;
 
 use atlas_model::preview_cache::{MarkdownBlock, MdSpan, PreviewResult};
+use atlas_model::previewer::{PreviewFuture, Previewer};
 
-use super::text::highlight_code;
+use super::syntax::highlight_text;
 
-pub(super) fn is_markdown_ext(ext: &str) -> bool {
-    matches!(ext, "md" | "markdown" | "mdown" | "mkd")
+pub(super) struct MarkdownPreviewer;
+
+impl Previewer for MarkdownPreviewer {
+    fn id(&self) -> &'static str {
+        "markdown"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["md", "markdown", "mdown", "mkd"]
+    }
+
+    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+        Box::pin(preview_markdown(path))
+    }
+
+    fn preview_bytes(&self, bytes: &[u8], _ext: &str) -> Option<PreviewResult> {
+        Some(preview_markdown_bytes(bytes.to_vec()))
+    }
 }
 
-pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
+async fn preview_markdown(path: &Path) -> PreviewResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
         Err(e) => return PreviewResult::Error(e.to_string()),
@@ -65,7 +82,28 @@ pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
     }
 }
 
-pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
+fn preview_markdown_bytes(bytes: Vec<u8>) -> PreviewResult {
+    if bytes.len() > super::MAX_TEXT_BYTES {
+        return PreviewResult::Binary {
+            size: bytes.len() as u64,
+        };
+    }
+    match String::from_utf8(bytes) {
+        Ok(source) => {
+            let blocks = parse_markdown(&source);
+            PreviewResult::Markdown {
+                blocks,
+                source,
+                base_uri: String::new(),
+            }
+        }
+        Err(e) => PreviewResult::Binary {
+            size: e.into_bytes().len() as u64,
+        },
+    }
+}
+
+fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
     #[allow(dead_code)]
@@ -156,7 +194,7 @@ pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
                 }
                 TagEnd::CodeBlock => {
                     if let Ctx::Code { lang, text } = std::mem::replace(&mut ctx, Ctx::None) {
-                        let lines = highlight_code(&text, &lang);
+                        let lines = highlight_text(&text, &lang);
                         blocks.push(MarkdownBlock::Code { lang, lines });
                     }
                 }
