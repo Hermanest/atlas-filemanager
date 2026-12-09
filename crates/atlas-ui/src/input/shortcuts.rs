@@ -674,6 +674,11 @@ impl App {
             {
                 Some(Action::PasteShortcutFocused)
             }
+            "files.paste-symlink"
+                if active_location.is_some_and(|location| location.fs_dir().is_some()) =>
+            {
+                Some(Action::PasteSymlinkFocused)
+            }
             "files.properties" if !archive_focused => Some(Action::OpenPropertiesFocused),
             "files.trash" if !archive_focused => {
                 let paths = self.selected_paths();

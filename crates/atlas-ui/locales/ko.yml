@@ -1210,3 +1210,9 @@ sp_show_folder_sizes_desc: "자세히 및 트리 보기에서 폴더의 전체 �
 sidebar_scan_network: "네트워크 검색"
 sidebar_scanning_network: "네트워크 검색 중..."
 sidebar_network_no_devices: "네트워크 장치를 찾을 수 없습니다"
+
+symlink_filename_suffix: Symlink
+cmd_paste_symlink_title: Paste as symbolic link
+cmd_paste_symlink_desc: Create symbolic links to the files on the clipboard
+op_creating_symlinks: Creating symbolic links
+symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.

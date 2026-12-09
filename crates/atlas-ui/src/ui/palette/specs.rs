@@ -2890,8 +2890,8 @@ impl App {
         }
         #[cfg(any(windows, target_os = "linux"))]
         if self
-            .tab_data_for(focused)
-            .is_some_and(|tab| tab.location.fs_dir().is_some())
+            .effective_pane_location(focused)
+            .is_some_and(|loc| loc.fs_dir().is_some())
         {
             files.push(CommandDef::new(
                 "files.paste-shortcut",
@@ -2899,6 +2899,18 @@ impl App {
                 rust_i18n::t!("cmd_paste_shortcut_desc"),
                 AtlasIcon::Copy,
                 Action::PasteShortcutFocused,
+            ));
+        }
+        if self
+            .effective_pane_location(focused)
+            .is_some_and(|loc| loc.fs_dir().is_some())
+        {
+            files.push(CommandDef::new(
+                "files.paste-symlink",
+                rust_i18n::t!("cmd_paste_symlink_title"),
+                rust_i18n::t!("cmd_paste_symlink_desc"),
+                AtlasIcon::Copy,
+                Action::PasteSymlinkFocused,
             ));
         }
         if recycle_focused {

@@ -528,6 +528,10 @@ fn open_atlas_window(
     hidden_preview_lab: bool,
     warm_resident: bool,
 ) {
+    let show_titlebar = preloaded
+        .as_ref()
+        .map(|p| p.settings.show_titlebar)
+        .unwrap_or_else(|| atlas_core::util::config::load_settings().show_titlebar);
     let window_options = WindowOptions {
         // Windows delivers demand-driven frames through WM_PAINT. A hidden
         // window may never receive it, so visibility cannot wait for a frame.
@@ -537,6 +541,14 @@ fn open_atlas_window(
         // active scrolling/hovering/loading frames to 30 FPS when unfocused.
         inactive_frame_interval: None,
         titlebar: Some(TitleBar::title_bar_options()),
+        // On Linux (X11/Muffin/Cinnamon, Xfwm, Wayland xdg-decoration), GPUI
+        // defaults `window_decorations: None` to `Server`, which paints a native
+        // OS titlebar on top of Atlas's integrated controls (double controls).
+        window_decorations: Some(if show_titlebar {
+            gpui::WindowDecorations::Client
+        } else {
+            gpui::WindowDecorations::Server
+        }),
         window_bounds: Some(WindowBounds::centered(size(px(1280.), px(800.)), cx)),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("atlas".to_string()),

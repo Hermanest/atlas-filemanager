@@ -131,6 +131,7 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     CommandMeta::remappable("files.copy-path", Some("ctrl-shift-c")),
     #[cfg(any(windows, target_os = "linux"))]
     CommandMeta::remappable("files.paste-shortcut", None),
+    CommandMeta::remappable("files.paste-symlink", None),
     CommandMeta::remappable("files.properties", Some("alt-enter")),
     CommandMeta::remappable("files.context-menu", Some("shift-f10")),
     CommandMeta::remappable("files.trash", Some("delete")),

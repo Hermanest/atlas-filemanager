@@ -1037,7 +1037,7 @@ impl App {
             .when(!is_glass, |s| s.bg(panel_bg).rounded(px(8.)))
             .px_3()
             .py_3()
-            .when(!expanded && self.state.settings.show_titlebar, |panel| {
+            .when(!expanded && self.show_client_titlebar(window), |panel| {
                 panel.pt(crate::ui::rem_px(
                     if crate::ui::icons::is_windows_theme(
                         self.state.profiles.active().theme.as_str(),
@@ -1176,10 +1176,10 @@ impl App {
 
     pub(crate) fn render_expanded_preview(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let top = if self.state.settings.show_titlebar {
+        let top = if self.show_client_titlebar(window) {
             if crate::ui::icons::is_windows_theme(self.state.profiles.active().theme.as_str()) {
                 46.
             } else {

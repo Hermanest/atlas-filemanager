@@ -19,6 +19,7 @@ pub(crate) enum OsClipboardOp {
     Write(gpui::ClipboardItem),
     Paste(PathBuf),
     PasteShortcuts(PathBuf),
+    PasteSymlinks(PathBuf),
 }
 
 /// A gpui clipboard read as a `ClipboardRead`. Files come from `text/uri-list`, or
@@ -250,6 +251,93 @@ fn create_symlink_shortcut(
     unreachable!("u32 counter ran out")
 }
 
+/// Create a native symbolic link to `source` inside `dest`.
+/// Prefers the clean source filename (`foo.txt`) when unused, and falls back to
+/// `foo - Symlink.txt`, `foo - Symlink (2).txt`, … on collision without
+/// replacing an existing entry.
+fn create_symlink(
+    source: &std::path::Path,
+    dest: &std::path::Path,
+    suffix: &str,
+) -> Result<PathBuf, atlas_model::ops::OpError> {
+    use atlas_model::ops::{OpError, OpErrorKind};
+    let fail = |kind| OpError {
+        path: source.to_path_buf(),
+        kind,
+    };
+    #[allow(clippy::disallowed_methods)] // reason: runs on the blocking pool, off the UI thread
+    let meta = std::fs::metadata(source).map_err(|error| {
+        fail(if error.kind() == std::io::ErrorKind::NotFound {
+            OpErrorKind::Gone
+        } else {
+            transfer::io_error_kind(&error)
+        })
+    })?;
+    let is_dir = meta.is_dir();
+    let file_name = source.file_name().map_or_else(
+        || {
+            let label: String = source
+                .to_string_lossy()
+                .chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .collect();
+            std::ffi::OsString::from(if label.is_empty() { "Link" } else { &label })
+        },
+        std::ffi::OsStr::to_os_string,
+    );
+    let name = std::path::Path::new(&file_name);
+    let (stem, ext) = match (is_dir, name.file_stem(), name.extension()) {
+        (false, Some(stem), Some(ext)) => (stem.to_os_string(), Some(ext.to_os_string())),
+        _ => (file_name.clone(), None),
+    };
+
+    let make_link = |link: &std::path::Path| -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            if is_dir {
+                std::os::windows::fs::symlink_dir(source, link)
+            } else {
+                std::os::windows::fs::symlink_file(source, link)
+            }
+        }
+        #[cfg(unix)]
+        {
+            let _ = is_dir;
+            std::os::unix::fs::symlink(source, link)
+        }
+    };
+
+    for counter in 0u32.. {
+        let link_name = if counter == 0 {
+            file_name.clone()
+        } else {
+            let mut n = stem.clone();
+            n.push(format!(" - {suffix}"));
+            if counter > 1 {
+                n.push(format!(" ({counter})"));
+            }
+            if let Some(ext) = &ext {
+                n.push(".");
+                n.push(ext);
+            }
+            n
+        };
+        let link = dest.join(link_name);
+        match make_link(&link) {
+            Ok(()) => return Ok(link),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(1314) => {
+                return Err(fail(OpErrorKind::Msg(
+                    rust_i18n::t!("symlink_privilege_error").into_owned(),
+                )));
+            }
+            Err(error) => return Err(fail(transfer::io_error_kind(&error))),
+        }
+    }
+    unreachable!("u32 counter ran out")
+}
+
 /// What Paste transfers: paths, optional target names, whether it is a cut, and where it came from.
 #[cfg(not(windows))]
 type PasteSource = (
@@ -357,13 +445,136 @@ impl App {
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn paste_shortcuts_focused(&mut self) {
         let Some(dest) = self
-            .tab_data_for(self.state.focused_tile)
-            .and_then(|tab| tab.location.fs_dir())
-            .map(std::path::Path::to_path_buf)
+            .effective_pane_location(self.state.focused_tile)
+            .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf))
         else {
             return;
         };
         self.paste_shortcuts_to(dest);
+    }
+
+    /// Paste symbolic link(s) for the files on the clipboard into the focused folder.
+    pub(crate) fn paste_symlinks_focused(&mut self) {
+        let Some(dest) = self
+            .effective_pane_location(self.state.focused_tile)
+            .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf))
+        else {
+            return;
+        };
+        self.paste_symlinks_to(dest);
+    }
+
+    /// Paste symbolic link(s) into an explicit destination directory.
+    pub(crate) fn paste_symlinks_to(&mut self, dest: PathBuf) {
+        #[cfg(windows)]
+        {
+            if let Some(files) = crate::dnd::windows::ole_clipboard::get_clipboard_files() {
+                self.create_symlinks(dest, files.paths);
+            } else if let Some(paths) = self
+                .state
+                .ops
+                .clipboard
+                .as_ref()
+                .filter(|c| c.remote_id.is_none())
+                .map(|c| c.paths.clone())
+            {
+                self.create_symlinks(dest, paths);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if self.clipboard_through_gpui() {
+            self.queue_os_clipboard(OsClipboardOp::PasteSymlinks(dest));
+        } else {
+            self.paste_symlinks_read(dest, None);
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        if let Some(paths) = self
+            .state
+            .ops
+            .clipboard
+            .as_ref()
+            .filter(|c| c.remote_id.is_none())
+            .map(|c| c.paths.clone())
+        {
+            self.create_symlinks(dest, paths);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn paste_symlinks_read(
+        &mut self,
+        dest: PathBuf,
+        already_read: Option<ClipboardRead>,
+    ) {
+        let Some((paths, ..)) = self.clipboard_paste_source(already_read) else {
+            return;
+        };
+        if self
+            .state
+            .ops
+            .clipboard
+            .as_ref()
+            .is_some_and(|c| c.remote_id.is_some() && c.paths == paths)
+        {
+            return;
+        }
+        self.create_symlinks(dest, paths);
+    }
+
+    fn create_symlinks(&mut self, dest: PathBuf, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let affected_tabs = self.affected_tabs_for_path(&dest);
+        let (id, cancel) = self.state.ops.start_op_labeled(
+            paths.len(),
+            rust_i18n::t!("op_creating_symlinks").to_string(),
+        );
+        let suffix = rust_i18n::t!("symlink_filename_suffix").into_owned();
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let total = paths.len() as u64;
+            let mut errors = Vec::new();
+            for (index, source) in paths.into_iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    errors.push(atlas_model::ops::OpError {
+                        path: source,
+                        kind: atlas_model::ops::OpErrorKind::Cancelled,
+                    });
+                    break;
+                }
+                let _ = tx.send(atlas_model::app_state::BgResult::OpProgress {
+                    id,
+                    done: index as u64,
+                    total,
+                    bytes_done: 0,
+                    bytes_total: 0,
+                    current_file: source.clone(),
+                });
+                let target = dest.clone();
+                let suffix = suffix.clone();
+                let error_path = source.clone();
+                match tokio::task::spawn_blocking(move || create_symlink(&source, &target, &suffix))
+                    .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => errors.push(error),
+                    Err(error) => errors.push(atlas_model::ops::OpError {
+                        path: error_path,
+                        kind: atlas_model::ops::OpErrorKind::Msg(error.to_string()),
+                    }),
+                }
+            }
+            let _ = tx.send(atlas_model::app_state::BgResult::OpComplete {
+                id,
+                result: if errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(errors)
+                },
+                affected_tabs,
+            });
+        });
     }
 
     /// Paste shortcut into an explicit destination directory.
@@ -966,6 +1177,10 @@ impl App {
                 OsClipboardOp::PasteShortcuts(dest) => {
                     let read = gpui_clipboard_read(cx.read_from_clipboard());
                     self.paste_shortcuts_read(dest, Some(read));
+                }
+                OsClipboardOp::PasteSymlinks(dest) => {
+                    let read = gpui_clipboard_read(cx.read_from_clipboard());
+                    self.paste_symlinks_read(dest, Some(read));
                 }
             }
         }
@@ -1655,5 +1870,67 @@ mod symlink_shortcut_tests {
         assert_eq!(err.kind, atlas_model::ops::OpErrorKind::Gone);
         assert!(std::fs::symlink_metadata(dest.join("dangling - Shortcut.txt")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // reason: tests set up scratch folders synchronously
+mod native_symlink_tests {
+    use super::create_symlink;
+
+    #[test]
+    fn create_symlink_reports_missing_source_and_creates_when_permitted() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "atlas-native-symlink-{}-{stamp}",
+            std::process::id()
+        ));
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let gone = root.join("missing.txt");
+        let err = create_symlink(&gone, &dest, "Symlink").unwrap_err();
+        assert_eq!(err.kind, atlas_model::ops::OpErrorKind::Gone);
+
+        let file = root.join("notes.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let folder = root.join("photos.2024");
+        std::fs::create_dir(&folder).unwrap();
+
+        match create_symlink(&file, &dest, "Symlink") {
+            Ok(first) => {
+                assert_eq!(first, dest.join("notes.txt"));
+                assert!(std::fs::symlink_metadata(&first)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink());
+                let second = create_symlink(&file, &dest, "Symlink").unwrap();
+                assert_eq!(second, dest.join("notes - Symlink.txt"));
+                let third = create_symlink(&file, &dest, "Symlink").unwrap();
+                assert_eq!(third, dest.join("notes - Symlink (2).txt"));
+
+                let dir_link = create_symlink(&folder, &dest, "Symlink").unwrap();
+                assert_eq!(dir_link, dest.join("photos.2024"));
+                let dir_link_2 = create_symlink(&folder, &dest, "Symlink").unwrap();
+                assert_eq!(dir_link_2, dest.join("photos.2024 - Symlink"));
+            }
+            #[cfg(windows)]
+            Err(err) => {
+                // On Windows machines without Developer Mode or elevation, verify
+                // we surface the helpful guidance message rather than a raw code.
+                assert!(
+                    matches!(err.kind, atlas_model::ops::OpErrorKind::Msg(_)),
+                    "unexpected error kind: {:?}",
+                    err.kind
+                );
+            }
+            #[cfg(not(windows))]
+            Err(err) => panic!("symlink creation failed on unix: {:?}", err),
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -19,6 +19,56 @@ const WIDTH: f32 = CONTROL_SIZE * 3.0 + GAP * 2.0;
 pub(crate) const HEIGHT: f32 = 30.0;
 const INSET: f32 = 16.0;
 
+impl App {
+    /// Keep Linux X11/Wayland WM decorations synchronized with `settings.show_titlebar`.
+    /// When integrated controls are enabled we request CSD (`_MOTIF_WM_HINTS` on X11,
+    /// xdg-decoration CSD on Wayland); when disabled we hand the titlebar back to the WM.
+    pub(crate) fn sync_linux_window_decorations(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let desired = if self.state.settings.show_titlebar {
+                gpui::WindowDecorations::Client
+            } else {
+                gpui::WindowDecorations::Server
+            };
+            let applied = window.use_keyed_state(
+                gpui::SharedString::from("atlas-linux-window-decorations"),
+                cx,
+                |_, _| None::<gpui::WindowDecorations>,
+            );
+            if *applied.read(cx) != Some(desired) {
+                applied.update(cx, |slot, _| *slot = Some(desired));
+                window.request_decorations(desired);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (window, cx);
+    }
+
+    /// True when Atlas should draw its own integrated window controls and caption drag
+    /// chrome. On Linux we also verify that the WM actually granted CSD (`Decorations::Client`),
+    /// so non-composited X11 WMs or compositors that force server decorations never end up
+    /// showing duplicate window controls.
+    pub(crate) fn show_client_titlebar(&self, window: &Window) -> bool {
+        if !self.state.settings.show_titlebar {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            matches!(window.window_decorations(), gpui::Decorations::Client { .. })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = window;
+            true
+        }
+    }
+}
+
 pub(crate) fn controls_top(row_height: Pixels, workspace_inset: Pixels, zoom: f32) -> Pixels {
     workspace_inset + ((row_height - px(HEIGHT * zoom)) / 2.0).max(px(0.0))
 }

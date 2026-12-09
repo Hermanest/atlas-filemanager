@@ -48,6 +48,7 @@ pub(crate) struct ActiveMenu {
     pub icm3: Option<IContextMenu3>,
     pub hmenu: HMENU,
     pub id_first: u32,
+    pub directory: Option<PathBuf>,
 }
 
 impl Drop for ActiveMenu {
@@ -203,7 +204,9 @@ unsafe fn drain_requests(hwnd: HWND) {
         // Runs inside the wndproc, where an escaping panic always aborts. A
         // misbehaving shell extension costs one menu, not the process.
         let build_id = match &req {
-            ShellMenuRequest::Build { id, .. } => Some(*id),
+            ShellMenuRequest::Build { id, .. } | ShellMenuRequest::BuildBackground { id, .. } => {
+                Some(*id)
+            }
             _ => None,
         };
         let outcome =
@@ -223,6 +226,15 @@ unsafe fn process(hwnd: HWND, req: ShellMenuRequest) {
             }
             None => push_event(ShellMenuEvent::Built { id, items: vec![] }),
         },
+        ShellMenuRequest::BuildBackground { id, dir } => {
+            match build_background_menu(hwnd, id, &dir) {
+                Some((am, items)) => {
+                    set_active(am);
+                    push_event(ShellMenuEvent::Built { id, items });
+                }
+                None => push_event(ShellMenuEvent::Built { id, items: vec![] }),
+            }
+        }
         ShellMenuRequest::ExpandSubmenu { id, item_id } => {
             let items = expand_submenu(id, item_id);
             push_event(ShellMenuEvent::SubmenuExpanded { id, item_id, items });
@@ -298,6 +310,10 @@ unsafe fn build_menu(
     }
 
     let items = walk_menu(hmenu, &icm, ID_FIRST);
+    let directory = paths[0]
+        .parent()
+        .map(Path::to_path_buf)
+        .or_else(|| Some(paths[0].clone()));
 
     Some((
         ActiveMenu {
@@ -307,9 +323,69 @@ unsafe fn build_menu(
             icm3,
             hmenu,
             id_first: ID_FIRST,
+            directory,
         },
         items,
     ))
+}
+
+/// Acquire the folder background `IContextMenu` (`Directory\Background\shellex\ContextMenuHandlers`)
+/// via `IShellFolder::CreateViewObject(hwnd)`. This surfaces handlers that only attach to
+/// folder backgrounds — such as Link Shell Extension's "Drop As..." and "Cancel Link Source Creation",
+/// "Open in Terminal", Git Bash Here, and VS Code.
+unsafe fn build_background_menu(
+    hwnd: HWND,
+    id: u64,
+    dir: &Path,
+) -> Option<(ActiveMenu, Vec<NativeMenuItem>)> {
+    let icm = acquire_background_context_menu(hwnd, dir).ok()?;
+    let icm2 = icm.cast::<IContextMenu2>().ok();
+    let icm3 = icm.cast::<IContextMenu3>().ok();
+
+    use windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu;
+    let hmenu = CreatePopupMenu().ok()?;
+    let hr = icm.QueryContextMenu(hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
+    if hr.is_err() {
+        let _ = DestroyMenu(hmenu);
+        return None;
+    }
+
+    let items = walk_menu(hmenu, &icm, ID_FIRST);
+
+    Some((
+        ActiveMenu {
+            id,
+            icm,
+            icm2,
+            icm3,
+            hmenu,
+            id_first: ID_FIRST,
+            directory: Some(dir.to_path_buf()),
+        },
+        items,
+    ))
+}
+
+/// `SHParseDisplayName(dir)` → `SHBindToObject(IShellFolder)` →
+/// `CreateViewObject::<IContextMenu>(hwnd)` for `Directory\Background` handlers.
+unsafe fn acquire_background_context_menu(
+    hwnd: HWND,
+    dir: &Path,
+) -> windows::core::Result<IContextMenu> {
+    let dir_wide = to_wide(dir.as_os_str());
+    let mut dir_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    SHParseDisplayName(
+        PCWSTR(dir_wide.as_ptr()),
+        None,
+        &mut dir_pidl,
+        0,
+        None,
+    )?;
+    let folder_res: windows::core::Result<IShellFolder> =
+        SHBindToObject(None, dir_pidl, None::<&IBindCtx>);
+    CoTaskMemFree(Some(dir_pidl as *const c_void));
+    let folder = folder_res?;
+    folder.CreateViewObject::<IContextMenu>(hwnd)
 }
 
 /// `SHParseDisplayName(drive_root)` → `SHBindToParent` (`This PC`) →
@@ -451,7 +527,7 @@ unsafe fn find_submenu(hmenu: HMENU, target_id: u32) -> Option<HMENU> {
 }
 
 /// Invoke command `item_id` (offset by `id_first`) at `screen_pt`.
-unsafe fn invoke(_hwnd: HWND, id: u64, item_id: u32, screen_pt: (i32, i32)) -> Result<(), String> {
+unsafe fn invoke(hwnd: HWND, id: u64, item_id: u32, screen_pt: (i32, i32)) -> Result<(), String> {
     // Clone the COM handle out under a short borrow; do NOT hold it across the
     // invoke (which re-enters wndproc via the nested loop).
     let cloned = WORKER.with(|w| {
@@ -460,9 +536,9 @@ unsafe fn invoke(_hwnd: HWND, id: u64, item_id: u32, screen_pt: (i32, i32)) -> R
         if am.id != id {
             return None;
         }
-        Some((am.icm.clone(), am.id_first))
+        Some((am.icm.clone(), am.id_first, am.directory.clone()))
     });
-    let Some((icm, id_first)) = cloned else {
+    let Some((icm, id_first, directory)) = cloned else {
         return Err("menú expirado".into());
     };
 
@@ -476,11 +552,24 @@ unsafe fn invoke(_hwnd: HWND, id: u64, item_id: u32, screen_pt: (i32, i32)) -> R
         x: screen_pt.0,
         y: screen_pt.1,
     };
+    let dir_wide = directory.as_ref().map(|d| to_wide(d.as_os_str()));
+    let dir_ansi = directory
+        .as_ref()
+        .and_then(|d| std::ffi::CString::new(d.to_string_lossy().as_bytes()).ok());
     let mut info = CMINVOKECOMMANDINFOEX {
         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
         fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+        hwnd,
         lpVerb: windows::core::PCSTR(verb as *const u8),
         lpVerbW: windows::core::PCWSTR(verb as *const u16),
+        lpDirectory: dir_ansi
+            .as_ref()
+            .map_or(windows::core::PCSTR::null(), |s| {
+                windows::core::PCSTR(s.as_ptr() as *const u8)
+            }),
+        lpDirectoryW: dir_wide
+            .as_ref()
+            .map_or(windows::core::PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ptInvoke: pt,
         ..Default::default()
@@ -500,4 +589,34 @@ fn make_int_resource(id: u32) -> usize {
 fn to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_context_menu_queries_directory_background_handlers() {
+        let dir = std::env::temp_dir();
+        let (am, items) = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            build_background_menu(HWND(std::ptr::null_mut()), 1, &dir)
+                .expect("CreateViewObject::<IContextMenu> should succeed on temp_dir")
+        };
+        assert_eq!(am.directory.as_deref(), Some(dir.as_path()));
+        // Background menus expose at least one entry (e.g. Properties / Open in Terminal /
+        // third-party Directory\Background handlers like Link Shell Extension).
+        assert!(
+            !items.is_empty(),
+            "expected non-empty Directory\\Background context menu items"
+        );
+        eprintln!(
+            "background menu items ({}): {:?}",
+            items.len(),
+            items
+                .iter()
+                .map(|i| (&i.title, &i.verb))
+                .collect::<Vec<_>>()
+        );
+    }
 }

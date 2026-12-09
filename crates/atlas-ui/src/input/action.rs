@@ -269,6 +269,7 @@ pub enum Action {
     CopyPathsToClipboard(Vec<PathBuf>),
     #[cfg(any(windows, target_os = "linux"))]
     PasteShortcutFocused,
+    PasteSymlinkFocused,
     Undo,
     Redo,
     SwitchProfile(usize),

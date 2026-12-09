@@ -212,6 +212,7 @@ enum AtlasCmd {
     Paste,
     #[cfg(any(windows, target_os = "linux"))]
     PasteShortcut,
+    PasteSymlink,
     Trash,
     DeletePerm,
     Restore,
@@ -249,6 +250,7 @@ impl AtlasCmd {
             Self::Paste => rust_i18n::t!("root_paste").to_string(),
             #[cfg(any(windows, target_os = "linux"))]
             Self::PasteShortcut => rust_i18n::t!("cmd_paste_shortcut_title").to_string(),
+            Self::PasteSymlink => rust_i18n::t!("cmd_paste_symlink_title").to_string(),
             Self::Trash => rust_i18n::t!("root_move_to_trash").to_string(),
             Self::DeletePerm => rust_i18n::t!("root_delete_permanently").to_string(),
             Self::Restore => rust_i18n::t!("root_restore").to_string(),
@@ -273,6 +275,7 @@ impl AtlasCmd {
             Self::Paste => Some(AtlasIcon::Clipboard),
             #[cfg(any(windows, target_os = "linux"))]
             Self::PasteShortcut => Some(AtlasIcon::Copy),
+            Self::PasteSymlink => Some(AtlasIcon::Copy),
             Self::Trash => Some(AtlasIcon::Trash),
             Self::DeletePerm => Some(AtlasIcon::X),
             Self::Restore => Some(AtlasIcon::ArrowCounterClockwise),
@@ -305,6 +308,7 @@ impl AtlasCmd {
             Self::Paste => "files.paste",
             #[cfg(any(windows, target_os = "linux"))]
             Self::PasteShortcut => "files.paste-shortcut",
+            Self::PasteSymlink => "files.paste-symlink",
             Self::Trash => "files.trash",
             Self::DeletePerm => "files.delete",
             Self::Refresh => "nav.refresh",
@@ -421,9 +425,10 @@ const ATLAS_ITEMS: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::Rename, true),
     (AtlasCmd::Copy, false),
     (AtlasCmd::Cut, false),
-    (AtlasCmd::Paste, true),
+    (AtlasCmd::Paste, false),
     #[cfg(any(windows, target_os = "linux"))]
-    (AtlasCmd::PasteShortcut, true),
+    (AtlasCmd::PasteShortcut, false),
+    (AtlasCmd::PasteSymlink, true),
     (AtlasCmd::Trash, false),
     (AtlasCmd::DeletePerm, true),
     (AtlasCmd::Properties, false),
@@ -445,6 +450,7 @@ const ATLAS_ITEMS_BACKGROUND: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::Paste, false),
     #[cfg(any(windows, target_os = "linux"))]
     (AtlasCmd::PasteShortcut, false),
+    (AtlasCmd::PasteSymlink, true),
     (AtlasCmd::Refresh, false),
     (AtlasCmd::SelectAll, false),
 ];
@@ -848,11 +854,6 @@ impl App {
                         let ui = native_items_to_ui(selection, cx);
                         self.ctx_native.items.insert(sel_key, ui);
                     }
-                    // A folder build doubles as the background (empty-space) menu.
-                    if key == "dir" && !self.ctx_native.items.contains_key("bg") {
-                        let ui = native_items_to_ui(items, cx);
-                        self.ctx_native.items.insert("bg".into(), ui);
-                    }
                 }
                 ShellMenuEvent::SubmenuExpanded { id, item_id, items } => {
                     if self.ctx_menu.as_ref().map(|m| m.menu_id) != Some(id) {
@@ -869,6 +870,10 @@ impl App {
                     if let Err(e) = result {
                         tracing::warn!(menu_id = id, "shell invoke failed: {e}");
                     }
+                    // Stateful shell extensions (e.g. Link Shell Extension "Pick Link
+                    // Source" → "Drop As..." / "Cancel Link Source Creation") change
+                    // the items shown on the very next right-click; drop cached menus.
+                    self.ctx_native.items.clear();
                     handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
                     if self.ctx_menu.as_ref().map(|m| m.menu_id) == Some(id) {
                         self.ctx_menu = None;
@@ -937,7 +942,7 @@ impl App {
             let single_dir = state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
             if !single_dir {
                 atlas_items.retain(|(cmd, _)| {
-                    !matches!(cmd, AtlasCmd::Paste) && {
+                    !matches!(cmd, AtlasCmd::Paste | AtlasCmd::PasteSymlink) && {
                         #[cfg(any(windows, target_os = "linux"))]
                         {
                             !matches!(cmd, AtlasCmd::PasteShortcut)
@@ -2459,12 +2464,22 @@ impl App {
                 let dest = match menu_paths.as_slice() {
                     [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
                     _ => self
-                        .state
-                        .active_tab_data()
-                        .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf())),
+                        .effective_pane_location(self.state.focused_tile)
+                        .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf())),
                 };
                 if let Some(dest) = dest {
                     self.paste_shortcuts_to(dest);
+                }
+            }
+            AtlasCmd::PasteSymlink => {
+                let dest = match menu_paths.as_slice() {
+                    [single] if self.path_is_dir_nonblocking(single) => Some(single.clone()),
+                    _ => self
+                        .effective_pane_location(self.state.focused_tile)
+                        .and_then(|loc| loc.fs_dir().map(|p| p.to_path_buf())),
+                };
+                if let Some(dest) = dest {
+                    self.paste_symlinks_to(dest);
                 }
             }
             AtlasCmd::Trash | AtlasCmd::DeletePerm => {
@@ -2555,9 +2570,9 @@ impl App {
         let loading = {
             if let Some(ref dir) = current_dir {
                 if let Some(handle) = &self.shell_menu {
-                    handle.send(crate::shell_menu::ShellMenuRequest::Build {
+                    handle.send(crate::shell_menu::ShellMenuRequest::BuildBackground {
                         id: menu_id,
-                        paths: vec![dir.clone()],
+                        dir: dir.clone(),
                     });
                     true
                 } else {

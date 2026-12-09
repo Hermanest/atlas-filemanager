@@ -81,6 +81,10 @@ pub struct NativeMenuItem {
 pub enum ShellMenuRequest {
     /// Build a context menu for `paths` (must share one parent directory).
     Build { id: u64, paths: Vec<PathBuf> },
+    /// Build a folder background context menu (`Directory\Background\shellex\ContextMenuHandlers`,
+    /// e.g. Link Shell Extension "Drop As..." / "Cancel Link Source Creation",
+    /// "Open in Terminal", Git Bash, VS Code, etc.) via `IShellFolder::CreateViewObject`.
+    BuildBackground { id: u64, dir: PathBuf },
     /// Lazily expand a submenu's children (depth ≥ 2).
     ExpandSubmenu { id: u64, item_id: u32 },
     /// Invoke an item by its command id at the given screen point.

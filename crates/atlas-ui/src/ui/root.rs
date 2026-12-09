@@ -477,6 +477,8 @@ impl Render for App {
         let caption_height = workspace_inset
             + crate::ui::rem_px(if windows_theme { 46.0 } else { 40.0 })
                 .to_pixels(window.rem_size());
+        self.sync_linux_window_decorations(window, cx);
+        let show_client_titlebar = self.show_client_titlebar(window);
         let center_content = {
             let _perf = crate::perf::span("app.render.center_dock");
             // Host the dock in its own view so split/resize animations
@@ -1113,7 +1115,7 @@ impl Render for App {
             // Behind the workspace: foreground controls block caption hit testing,
             // while padding and gaps stay draggable even in very narrow splits.
             .children(
-                (self.state.settings.show_titlebar && !self.modal_overlay_active())
+                (show_client_titlebar && !self.modal_overlay_active())
                     .then(|| crate::ui::window_chrome::drag_region(caption_height)),
             )
             .child(
@@ -1170,7 +1172,7 @@ impl Render for App {
             .child(drag_hover_layer(cx.entity()))
             // Floating glass search pill (Figma "Window/Search Global"), bottom-center.
             .children(search_pill)
-            .children(self.state.settings.show_titlebar.then(|| {
+            .children(show_client_titlebar.then(|| {
                 let top = crate::ui::window_chrome::controls_top(
                     caption_height - workspace_inset,
                     workspace_inset,

@@ -1586,8 +1586,9 @@ impl App {
         .map(|tex| tex.id)
         .hash(&mut h);
         self.state.settings.glass_opacity.to_bits().hash(&mut h);
-        self.state.settings.show_titlebar.hash(&mut h);
-        if self.state.settings.show_titlebar {
+        let show_client_titlebar = self.show_client_titlebar(window);
+        show_client_titlebar.hash(&mut h);
+        if show_client_titlebar {
             f32::from(window.viewport_size().width)
                 .to_bits()
                 .hash(&mut h);
@@ -1986,7 +1987,7 @@ impl App {
                 });
         }
 
-        let strip = if self.state.settings.show_titlebar {
+        let strip = if self.show_client_titlebar(window) {
             let height = strip_height.to_pixels(window.rem_size());
             let controls_top = crate::ui::window_chrome::controls_top(
                 height,

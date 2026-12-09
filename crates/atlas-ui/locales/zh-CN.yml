@@ -1210,3 +1210,9 @@ sp_show_folder_sizes_desc: "在详细信息和树形视图中显示文件夹递�
 sidebar_scan_network: "扫描网络"
 sidebar_scanning_network: "正在扫描网络..."
 sidebar_network_no_devices: "未找到网络设备"
+
+symlink_filename_suffix: Symlink
+cmd_paste_symlink_title: Paste as symbolic link
+cmd_paste_symlink_desc: Create symbolic links to the files on the clipboard
+op_creating_symlinks: Creating symbolic links
+symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.

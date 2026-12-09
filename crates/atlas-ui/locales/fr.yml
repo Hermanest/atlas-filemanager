@@ -1400,3 +1400,9 @@ sp_show_folder_sizes_desc: "Affiche la taille récursive des dossiers dans les v
 sidebar_scan_network: "Analyser le réseau"
 sidebar_scanning_network: "Analyse du réseau..."
 sidebar_network_no_devices: "Aucun appareil réseau trouvé"
+
+symlink_filename_suffix: Symlink
+cmd_paste_symlink_title: Paste as symbolic link
+cmd_paste_symlink_desc: Create symbolic links to the files on the clipboard
+op_creating_symlinks: Creating symbolic links
+symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.

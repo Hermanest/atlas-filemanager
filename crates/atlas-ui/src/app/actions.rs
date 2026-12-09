@@ -976,6 +976,7 @@ impl App {
                 Action::CopyPathsToClipboard(paths) => self.copy_paths_as_text(&paths),
                 #[cfg(any(windows, target_os = "linux"))]
                 Action::PasteShortcutFocused => self.paste_shortcuts_focused(),
+                Action::PasteSymlinkFocused => self.paste_symlinks_focused(),
                 Action::Copy(paths) => {
                     #[cfg(feature = "provider-host")]
                     if let Some((remote_id, _)) = self.focused_remote_tab() {

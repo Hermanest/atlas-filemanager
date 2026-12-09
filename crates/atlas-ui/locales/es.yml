@@ -1435,3 +1435,9 @@ sp_show_folder_sizes_desc: "Muestra el tamaño recursivo de carpetas en las vist
 sidebar_scan_network: "Escanear red"
 sidebar_scanning_network: "Escaneando red..."
 sidebar_network_no_devices: "No se encontraron dispositivos de red"
+
+symlink_filename_suffix: Enlace simbólico
+cmd_paste_symlink_title: Pegar como enlace simbólico
+cmd_paste_symlink_desc: Crear enlaces simbólicos a los archivos del portapapeles
+op_creating_symlinks: Creando enlaces simbólicos
+symlink_privilege_error: Para crear enlaces simbólicos en Windows activa el Modo de desarrollador o ejecuta Atlas como administrador.
