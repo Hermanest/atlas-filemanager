@@ -41,6 +41,8 @@ pub enum RemoteKind {
     GoogleDrive,
     /// Microsoft `OneDrive` (OAuth).
     OneDrive,
+    /// Dropbox (OAuth).
+    Dropbox,
 }
 
 impl RemoteKind {
@@ -53,6 +55,7 @@ impl RemoteKind {
             Self::Smb { .. } => "smb",
             Self::GoogleDrive => "drive",
             Self::OneDrive => "onedrive",
+            Self::Dropbox => "dropbox",
         }
     }
 
@@ -65,12 +68,13 @@ impl RemoteKind {
             Self::Smb { .. } => "SMB",
             Self::GoogleDrive => "Google Drive",
             Self::OneDrive => "OneDrive",
+            Self::Dropbox => "Dropbox",
         }
     }
 
     /// OAuth backends authenticate via the browser instead of a password.
     pub const fn is_oauth(&self) -> bool {
-        matches!(self, Self::GoogleDrive | Self::OneDrive)
+        matches!(self, Self::GoogleDrive | Self::OneDrive | Self::Dropbox)
     }
 }
 

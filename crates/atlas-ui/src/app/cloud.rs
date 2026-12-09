@@ -377,6 +377,7 @@ impl App {
             },
             AddRemoteKind::GoogleDrive => RemoteKind::GoogleDrive,
             AddRemoteKind::OneDrive => RemoteKind::OneDrive,
+            AddRemoteKind::Dropbox => RemoteKind::Dropbox,
         };
         // Non-OAuth backends need a host; OAuth backends need nothing but a name.
         if !kind.is_oauth() && host.is_empty() {
@@ -510,15 +511,11 @@ impl App {
                         rust_i18n::t!("cloud_share_err_no_share", server = server).into()
                     }
                     ShareErrorKind::SignIn => rust_i18n::t!("cloud_share_err_sign_in").into(),
-                    ShareErrorKind::AccessDenied => {
-                        rust_i18n::t!("cloud_share_err_denied").into()
-                    }
+                    ShareErrorKind::AccessDenied => rust_i18n::t!("cloud_share_err_denied").into(),
                     ShareErrorKind::OtherAccount => {
                         rust_i18n::t!("cloud_share_err_other_account", server = server).into()
                     }
-                    ShareErrorKind::NoNetwork => {
-                        rust_i18n::t!("cloud_share_err_no_network").into()
-                    }
+                    ShareErrorKind::NoNetwork => rust_i18n::t!("cloud_share_err_no_network").into(),
                     ShareErrorKind::Other => error.message,
                 });
             }

@@ -200,11 +200,7 @@ impl App {
         let native_smb = native_smb(kind);
         let access = self.state.cloud.add_form.access;
         // Shares opened through Windows never wait for rclone.
-        let rclone_progress = self
-            .state
-            .cloud
-            .rclone_progress
-            .filter(|_| !native_smb);
+        let rclone_progress = self.state.cloud.rclone_progress.filter(|_| !native_smb);
         let connecting = self.state.cloud.share_connecting;
         let last_error = self.state.cloud.last_error.clone();
 
@@ -212,6 +208,7 @@ impl App {
         let kinds: &[(&str, AddRemoteKind)] = &[
             ("Google Drive", AddRemoteKind::GoogleDrive),
             ("OneDrive", AddRemoteKind::OneDrive),
+            ("Dropbox", AddRemoteKind::Dropbox),
             ("SFTP", AddRemoteKind::Sftp),
             ("FTP", AddRemoteKind::Ftp),
             ("WebDAV", AddRemoteKind::WebDav),
@@ -305,136 +302,136 @@ impl App {
         });
 
         // ── Form fields (hidden for OAuth) ─────────────────────────────────────
-        let fields: Option<AnyElement> =
-            if is_oauth {
-                Some(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .px_1()
-                        .child(rust_i18n::t!("cloud_oauth_hint").to_string())
-                        .into_any_element(),
-                )
+        let fields: Option<AnyElement> = if is_oauth {
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .px_1()
+                    .child(rust_i18n::t!("cloud_oauth_hint").to_string())
+                    .into_any_element(),
+            )
+        } else {
+            // Field row helper — label above bordered input
+            let field = |label: String, input: &Entity<InputState>| {
+                v_flex()
+                    .gap_0p5()
+                    .child(div().text_xs().text_color(muted).child(label))
+                    .child(crate::ui::text_input::bordered(input))
+            };
+            let host_label = if native_smb {
+                rust_i18n::t!("cloud_field_share")
             } else {
-                // Field row helper — label above bordered input
-                let field = |label: String, input: &Entity<InputState>| {
-                    v_flex()
-                        .gap_0p5()
-                        .child(div().text_xs().text_color(muted).child(label))
-                        .child(crate::ui::text_input::bordered(input))
-                };
-                let host_label = if native_smb {
-                    rust_i18n::t!("cloud_field_share")
-                } else {
-                    rust_i18n::t!("cloud_field_host")
-                };
-                // Host + Port side by side, then user, then password
-                Some(
-                    v_flex()
-                        .gap_2()
-                        .child(field(
-                            rust_i18n::t!("cloud_field_name").to_string(),
-                            &name_input,
-                        ))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
+                rust_i18n::t!("cloud_field_host")
+            };
+            // Host + Port side by side, then user, then password
+            Some(
+                v_flex()
+                    .gap_2()
+                    .child(field(
+                        rust_i18n::t!("cloud_field_name").to_string(),
+                        &name_input,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(host_label.to_string()),
+                                    )
+                                    .child(crate::ui::text_input::bordered(&host_input)),
+                            )
+                            .when(!native_smb, |row| {
+                                row.child(
                                     v_flex()
-                                        .flex_1()
+                                        .w(px(72.))
                                         .gap_0p5()
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(host_label.to_string()),
-                                        )
-                                        .child(crate::ui::text_input::bordered(&host_input)),
-                                )
-                                .when(!native_smb, |row| {
-                                    row.child(
-                                        v_flex()
-                                            .w(px(72.))
-                                            .gap_0p5()
-                                            .child(div().text_xs().text_color(muted).child(
+                                            div().text_xs().text_color(muted).child(
                                                 rust_i18n::t!("cloud_field_port").to_string(),
-                                            ))
-                                            .child(crate::ui::text_input::bordered(&port_input)),
-                                    )
-                                }),
-                        )
-                        .when(native_smb, |col| {
-                            let current_host = host_input.read(cx).value().to_string();
-                            let server_key = atlas_model::network_share::server_of(&current_host)
-                                .trim()
-                                .to_ascii_lowercase();
-                            let shares = self
-                                .network_host_shares
-                                .get(&server_key)
-                                .cloned()
-                                .unwrap_or_default();
-                            col.when(!shares.is_empty(), |col| {
-                                let mut pills = h_flex().w_full().gap_1().flex_wrap();
-                                for share_path in shares {
-                                    let label = atlas_model::network_share::default_share_name(
-                                        &share_path,
-                                    )
-                                    .to_string();
-                                    let host_entity = host_input.clone();
-                                    let name_entity = name_input.clone();
-                                    let full_share = share_path.clone();
-                                    let share_label = label.clone();
-                                    pills = pills.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "share-pill-{}",
-                                                share_path
-                                            )))
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(border)
-                                            .text_xs()
-                                            .text_color(fg)
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(accent.opacity(0.18)).border_color(accent))
-                                            .child(label)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                move |_ev, window, cx| {
-                                                    let full = full_share.clone();
-                                                    let nm = share_label.clone();
-                                                    host_entity.update(cx, |input, cx| {
-                                                        input.set_value(full, window, cx);
-                                                    });
-                                                    name_entity.update(cx, |input, cx| {
-                                                        input.set_value(nm, window, cx);
-                                                    });
-                                                },
                                             ),
-                                    );
-                                }
-                                col.child(pills)
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(rust_i18n::t!("cloud_share_hint").to_string()),
-                            )
+                                        )
+                                        .child(crate::ui::text_input::bordered(&port_input)),
+                                )
+                            }),
+                    )
+                    .when(native_smb, |col| {
+                        let current_host = host_input.read(cx).value().to_string();
+                        let server_key = atlas_model::network_share::server_of(&current_host)
+                            .trim()
+                            .to_ascii_lowercase();
+                        let shares = self
+                            .network_host_shares
+                            .get(&server_key)
+                            .cloned()
+                            .unwrap_or_default();
+                        col.when(!shares.is_empty(), |col| {
+                            let mut pills = h_flex().w_full().gap_1().flex_wrap();
+                            for share_path in shares {
+                                let label =
+                                    atlas_model::network_share::default_share_name(&share_path)
+                                        .to_string();
+                                let host_entity = host_input.clone();
+                                let name_entity = name_input.clone();
+                                let full_share = share_path.clone();
+                                let share_label = label.clone();
+                                pills = pills.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "share-pill-{}",
+                                            share_path
+                                        )))
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(border)
+                                        .text_xs()
+                                        .text_color(fg)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(accent.opacity(0.18)).border_color(accent))
+                                        .child(label)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            move |_ev, window, cx| {
+                                                let full = full_share.clone();
+                                                let nm = share_label.clone();
+                                                host_entity.update(cx, |input, cx| {
+                                                    input.set_value(full, window, cx);
+                                                });
+                                                name_entity.update(cx, |input, cx| {
+                                                    input.set_value(nm, window, cx);
+                                                });
+                                            },
+                                        ),
+                                );
+                            }
+                            col.child(pills)
                         })
-                        .child(field(
-                            rust_i18n::t!("cloud_field_user").to_string(),
-                            &user_input,
-                        ))
-                        .child(field(
-                            rust_i18n::t!("cloud_field_password").to_string(),
-                            &pass_input,
-                        ))
-                        .into_any_element(),
-                )
-            };
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(rust_i18n::t!("cloud_share_hint").to_string()),
+                        )
+                    })
+                    .child(field(
+                        rust_i18n::t!("cloud_field_user").to_string(),
+                        &user_input,
+                    ))
+                    .child(field(
+                        rust_i18n::t!("cloud_field_password").to_string(),
+                        &pass_input,
+                    ))
+                    .into_any_element(),
+            )
+        };
 
         // ── For OAuth, still show a name field at the top ──────────────────────
         let oauth_name: Option<AnyElement> = if is_oauth {
@@ -490,7 +487,11 @@ impl App {
                                     })
                                     .child(rust_i18n::t!("cloud_access_browse").to_string())
                                     .tooltip(|window, cx| {
-                                        access_tooltip(rust_i18n::t!("cloud_access_browse_tip").to_string(), window, cx)
+                                        access_tooltip(
+                                            rust_i18n::t!("cloud_access_browse_tip").to_string(),
+                                            window,
+                                            cx,
+                                        )
                                     })
                                     .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
                                         view_br.update(cx, |this, cx| {
@@ -518,7 +519,11 @@ impl App {
                                     })
                                     .child(rust_i18n::t!("cloud_access_mount").to_string())
                                     .tooltip(|window, cx| {
-                                        access_tooltip(rust_i18n::t!("cloud_access_mount_tip").to_string(), window, cx)
+                                        access_tooltip(
+                                            rust_i18n::t!("cloud_access_mount_tip").to_string(),
+                                            window,
+                                            cx,
+                                        )
                                     })
                                     .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
                                         view_mt.update(cx, |this, cx| {
