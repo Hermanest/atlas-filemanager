@@ -5160,6 +5160,26 @@ impl Window {
         )
     }
 
+    /// Paint an image at exactly `bounds`, without snapping it to device pixels;
+    /// the sprite shader antialiases its edges. For images that move by fractions
+    /// of a pixel per frame, which would otherwise step a whole pixel at a time.
+    pub fn paint_image_subpixel(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        data: Arc<RenderImage>,
+    ) -> Result<()> {
+        self.paint_image_inner(
+            bounds,
+            bounds,
+            Corners::default(),
+            0.0,
+            data,
+            0,
+            false,
+            false,
+        )
+    }
+
     /// Paints an image with smoothed corners.
     pub fn paint_image_with_corner_smoothing(
         &mut self,
@@ -5170,6 +5190,30 @@ impl Window {
         data: Arc<RenderImage>,
         frame_index: usize,
         grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_inner(
+            bounds,
+            image_bounds,
+            corner_radii,
+            corner_smoothing,
+            data,
+            frame_index,
+            grayscale,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_image_inner(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        corner_smoothing: f32,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        snap: bool,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
@@ -5199,7 +5243,11 @@ impl Window {
             })?
             .expect("Callback above only returns Some");
 
-        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
+        let visible_bounds_snapped = if snap {
+            self.snap_bounds(visible_bounds)
+        } else {
+            (visible_bounds + self.current_paint_offset()).scale(self.scale_factor())
+        };
 
         let sub_tile = if visible_bounds == image_bounds {
             tile

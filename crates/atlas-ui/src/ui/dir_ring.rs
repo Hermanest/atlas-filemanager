@@ -10,8 +10,8 @@
 use atlas_model::clamp::ClampLenient;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, img, px, Bounds, Context, CursorStyle, Entity, MouseMoveEvent, ObjectFit, Pixels,
-    RenderImage, Window,
+    canvas, div, hsla, point, px, size, Bounds, BoxShadow, Context, Corners, CursorStyle, Entity,
+    MouseMoveEvent, Pixels, RenderImage, Window,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,7 +142,7 @@ impl Render for DirRing {
 
         // (depth, card) — painted back to front. Bare pictures: each keeps its own
         // aspect ratio inside the box, with no frame or tile behind it.
-        let mut cards: Vec<(f32, gpui::Div)> = self
+        let mut cards: Vec<(f32, [f32; 4], f32, Arc<RenderImage>)> = self
             .items
             .iter()
             .enumerate()
@@ -161,26 +161,16 @@ impl Render for DirRing {
                     i32::from(natural.width).max(1) as f32,
                     i32::from(natural.height).max(1) as f32,
                 );
+
                 let fit = (BOX_W / nw).min(BOX_H / nh) * scale;
-                let (w, h) = ((nw * fit).round().max(1.), (nh * fit).round().max(1.));
+                let (w, h) = (nw * fit, nh * fit);
+
                 let x = WIDTH * 0.5 + theta.sin() * RADIUS_X - w * 0.5;
                 let y = HEIGHT * 0.5 + (depth - 0.3) * DEPTH_DROP - h * 0.5;
-                let card = div()
-                    .absolute()
-                    .left(crate::ui::rem_px(x))
-                    .top(crate::ui::rem_px(y))
-                    .w(crate::ui::rem_px(w))
-                    .h(crate::ui::rem_px(h))
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .shadow_md()
-                    .opacity((0.3 + 0.7 * near * near) * edge_fade)
-                    .child(
-                        img(texture.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    );
-                Some((depth, card))
+
+                let opacity = (0.3 + 0.7 * near * near) * edge_fade;
+
+                Some((depth, [x, y, w, h], opacity, texture.clone()))
             })
             .collect();
         cards.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -200,12 +190,35 @@ impl Render for DirRing {
                             this.update(cx, |ring: &mut DirRing, _| ring.bounds = Some(bounds));
                         }
                     },
-                    |_, _, _, _| {},
+                    move |bounds, _, window, _| {
+                        let unit = f32::from(window.rem_size()) / crate::ui::BASE_PX;
+
+                        let shadows = [
+                            BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., 0.1))
+                                .blur_radius(px(6.))
+                                .spread_radius(px(-1.)),
+
+                            BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.1))
+                                .blur_radius(px(4.))
+                                .spread_radius(px(-2.)),
+                        ];
+
+                        for (_, [x, y, w, h], opacity, texture) in &cards {
+                            let card = Bounds::new(
+                                bounds.origin + point(px(x * unit), px(y * unit)),
+                                size(px(w * unit), px(h * unit)),
+                            );
+
+                            window.with_element_opacity(Some(*opacity), |window| {
+                                window.paint_drop_shadows(card, Corners::all(px(8.)), &shadows);
+                                let _ = window.paint_image_subpixel(card, texture.clone());
+                            });
+                        }
+                    },
                 )
                 .absolute()
                 .size_full(),
             )
-            .children(cards.into_iter().map(|(_, card)| card))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.on_move(event, cx);
             }))
