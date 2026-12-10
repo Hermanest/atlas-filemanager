@@ -204,6 +204,35 @@ fn runs(attr: &[u8], cluster: u64, volume_bytes: u64) -> io::Result<Vec<Run>> {
 }
 
 fn parse_record(record: &[u8], number: u64) -> io::Result<Option<Record>> {
+    Ok(parse_base_record(record, number)?.map(|(record, _)| record))
+}
+
+/// Size of the unnamed `$DATA` stream when its first extent (start VCN 0, which
+/// carries the real size) lives in an extension record of a file with an
+/// `$ATTRIBUTE_LIST`. Returns the base record number and the byte size.
+fn extension_data_size(record: &[u8]) -> io::Result<Option<(u64, u64)>> {
+    let flags = u16_at(record, 22)?;
+    let base = u64_at(record, 32)? & MASK;
+    if flags & 1 == 0 || base == 0 {
+        return Ok(None);
+    }
+    let mut size = None;
+    attributes(record, |kind, attr| {
+        if kind == 0x80 && attr[9] == 0 {
+            if attr[8] == 0 {
+                size = Some(resident(attr)?.len() as u64);
+            } else if u64_at(attr, 16)? == 0 {
+                size = Some(u64_at(attr, 48)?);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(size.map(|size| (base, size)))
+}
+
+/// Like [`parse_record`], also reporting whether the file's size is stored in an
+/// extension record and still has to be resolved.
+fn parse_base_record(record: &[u8], number: u64) -> io::Result<Option<(Record, bool)>> {
     let flags = u16_at(record, 22)?;
     if flags & 1 == 0 || u64_at(record, 32)? != 0 {
         return Ok(None);
@@ -275,17 +304,20 @@ fn parse_record(record: &[u8], number: u64) -> io::Result<Option<Record>> {
     if bytes > i64::MAX as u64 {
         return Err(invalid());
     }
-    if extension && !directory && !data_found {
-        return Err(invalid());
-    }
-    Ok(Some(Record {
-        reference: number | sequence << 48,
-        parent,
-        name,
-        bytes: if directory { 0 } else { bytes },
-        attributes: attrs,
-        directory,
-    }))
+    // Heavily fragmented files keep their $DATA in an extension record; the
+    // caller fills the size in from that record instead of dropping the file.
+    let size_in_extension = extension && !directory && !data_found;
+    Ok(Some((
+        Record {
+            reference: number | sequence << 48,
+            parent,
+            name,
+            bytes: if directory { 0 } else { bytes },
+            attributes: attrs,
+            directory,
+        },
+        size_in_extension,
+    )))
 }
 
 /// Requires an already elevated process. A normal-user access denial is an
@@ -426,6 +458,10 @@ pub fn scan(
     let mut records = Vec::new();
     let mut names = 0usize;
     let mut skipped = 0;
+    // File sizes stored in extension records, keyed by base record number, and
+    // the indexes of records still waiting for one.
+    let mut extension_sizes = std::collections::HashMap::<u64, u64>::new();
+    let mut awaiting_size = Vec::<usize>::new();
     let mut buffer = vec![0u8; BLOCK.max(record_size).max(sector)];
     let mut logical = 0u64;
     while logical < length {
@@ -453,8 +489,18 @@ pub fn scan(
             if number > MASK {
                 return Err(invalid());
             }
-            match fixup(record).and_then(|_| parse_record(record, number)) {
-                Ok(Some(record)) => {
+            let parsed = fixup(record).and_then(|_| {
+                if let Ok(Some((base, size))) = extension_data_size(record) {
+                    extension_sizes.insert(base, size);
+                    return Ok(None);
+                }
+                parse_base_record(record, number)
+            });
+            match parsed {
+                Ok(Some((record, size_in_extension))) => {
+                    if size_in_extension {
+                        awaiting_size.push(records.len());
+                    }
                     names += record.name.len();
                     if records.len() >= MAX_RECORDS
                         || records.len() * std::mem::size_of::<Record>() + names > BUDGET
@@ -469,6 +515,14 @@ pub fn scan(
         }
         logical += count as u64;
         progress(logical, length);
+    }
+    for index in awaiting_size {
+        let record = &mut records[index];
+        if let Some(size) = extension_sizes.get(&(record.reference & MASK)) {
+            record.bytes = *size;
+        } else {
+            skipped += 1;
+        }
     }
     if !records
         .iter()
@@ -526,6 +580,33 @@ mod tests {
         assert_eq!(parsed.name, "old.tmp");
         assert!(!parsed.directory);
     }
+    #[test]
+    fn data_size_in_an_extension_record_is_attributed_to_its_base_file() {
+        let mut record = vec![0u8; 1024];
+        record[..4].copy_from_slice(b"FILE");
+        record[16..18].copy_from_slice(&1u16.to_le_bytes());
+        record[20..22].copy_from_slice(&56u16.to_le_bytes());
+        record[22..24].copy_from_slice(&1u16.to_le_bytes());
+        // Base file reference: record 700, sequence 3.
+        record[32..40].copy_from_slice(&(700u64 | (3 << 48)).to_le_bytes());
+        let mut offset = 56;
+        // Non-resident unnamed $DATA, start VCN 0, real size 5 GiB.
+        record[offset..offset + 4].copy_from_slice(&0x80u32.to_le_bytes());
+        record[offset + 4..offset + 8].copy_from_slice(&72u32.to_le_bytes());
+        record[offset + 8] = 1;
+        record[offset + 48..offset + 56].copy_from_slice(&(5u64 << 30).to_le_bytes());
+        offset += 72;
+        record[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        record[24..28].copy_from_slice(&((offset + 8) as u32).to_le_bytes());
+        assert_eq!(
+            extension_data_size(&record).unwrap(),
+            Some((700, 5u64 << 30))
+        );
+        // A later extent (start VCN != 0) does not carry the size.
+        record[56 + 16..56 + 24].copy_from_slice(&9u64.to_le_bytes());
+        assert_eq!(extension_data_size(&record).unwrap(), None);
+    }
+
     #[test]
     fn update_sequence_rejects_torn_record_and_restores_sector_tails() {
         let mut record = vec![0; 1024];
