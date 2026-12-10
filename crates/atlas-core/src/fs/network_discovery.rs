@@ -313,7 +313,7 @@ fn service_label_for_type(service_fqdn: &str) -> Option<&'static str> {
 }
 
 /// Parse an mDNS response packet, correlating PTR, SRV, and A/AAAA records.
-pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost> {
+pub fn parse_mdns_response(packet: &[u8], _sender: IpAddr) -> Vec<DiscoveredHost> {
     if packet.len() < 12 {
         return Vec::new();
     }
@@ -398,11 +398,15 @@ pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost>
         };
         let instance_lower = instance_fqdn.to_ascii_lowercase();
         let target_host = srvs.get(&instance_lower).cloned();
-        let resolved_ip = target_host
+        // Resolve the advertised SRV target; never substitute the responder's
+        // address, which may belong to a proxy. DNS-SD replies may omit the
+        // additional A record, so an unresolved service is left unresolved.
+        let Some(resolved_ip) = target_host
             .as_ref()
             .and_then(|t| addrs_v4.get(&t.to_ascii_lowercase()).copied())
-            .map(IpAddr::V4)
-            .or_else(|| (!sender.is_loopback()).then_some(sender));
+        else {
+            continue;
+        };
 
         let display_name = instance_fqdn
             .split('.')
@@ -414,12 +418,9 @@ pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost>
                     .as_deref()
                     .map(|h| h.strip_suffix(".local").unwrap_or(h).to_string())
             })
-            .unwrap_or_else(|| sender.to_string());
+            .unwrap_or_else(|| resolved_ip.to_string());
 
-        let host = match resolved_ip {
-            Some(IpAddr::V4(v4)) => v4.to_string(),
-            _ => target_host.clone().unwrap_or_else(|| sender.to_string()),
-        };
+        let host = resolved_ip.to_string();
         if host.is_empty() || host == "127.0.0.1" || host == "::1" {
             continue;
         }
@@ -674,6 +675,53 @@ mod tests {
         assert_eq!(found[0].host, "192.168.1.99");
         assert_eq!(found[0].protocol, DiscoveryProtocol::Mdns);
         assert_eq!(found[0].services, vec!["SMB"]);
+    }
+
+    #[test]
+    fn mdns_proxy_without_a_record_is_left_unresolved() {
+        // PTR + SRV only (no A record): the responder is a proxy at .1 while
+        // the advertised target is homenas.local. The proxy must not be
+        // listed as the SMB endpoint.
+        fn build(include_a: bool) -> Vec<u8> {
+            let mut pkt = Vec::new();
+            let ar = if include_a { 2 } else { 1 };
+            pkt.extend_from_slice(&[0, 0, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, ar]);
+            let service_off = pkt.len() as u16;
+            pkt.extend_from_slice(&[
+                4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a',
+                b'l', 0,
+            ]);
+            pkt.extend_from_slice(&[0, 12, 0, 1, 0, 0, 0, 120]);
+            let ptr_rdata_len = (1 + 7 + 2) as u16;
+            pkt.extend_from_slice(&ptr_rdata_len.to_be_bytes());
+            let instance_off = pkt.len() as u16;
+            pkt.push(7);
+            pkt.extend_from_slice(b"HomeNAS");
+            pkt.extend_from_slice(&(0xC000 | service_off).to_be_bytes());
+            pkt.extend_from_slice(&(0xC000 | instance_off).to_be_bytes());
+            pkt.extend_from_slice(&[0, 33, 0, 1, 0, 0, 0, 120]);
+            let srv_target = [
+                7, b'h', b'o', b'm', b'e', b'n', b'a', b's', 5, b'l', b'o', b'c', b'a', b'l', 0,
+            ];
+            pkt.extend_from_slice(&((6 + srv_target.len()) as u16).to_be_bytes());
+            pkt.extend_from_slice(&[0, 0, 0, 0, 0x01, 0xBD]);
+            let target_off = pkt.len() as u16;
+            pkt.extend_from_slice(&srv_target);
+            if include_a {
+                pkt.extend_from_slice(&(0xC000 | target_off).to_be_bytes());
+                pkt.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 1, 99]);
+            }
+            pkt
+        }
+
+        let proxy = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
+        assert!(parse_mdns_response(&build(false), proxy).is_empty());
+
+        // With a matching A record for the advertised target, use that
+        // address rather than the proxy's.
+        let found = parse_mdns_response(&build(true), proxy);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].host, "192.168.1.99");
     }
 
     #[test]

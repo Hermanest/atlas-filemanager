@@ -49,6 +49,12 @@ pub enum DndEvent {
     TabTransferAccepted {
         tab: atlas_model::layout_tree::TileId,
     },
+    /// A ShellNew template file was created on a worker thread in `dir`.
+    ShellNewCreated {
+        tile: atlas_model::layout_tree::TileId,
+        dir: PathBuf,
+        path: PathBuf,
+    },
     /// Current drag cursor position over the Atlas window.
     DragOver {
         x: f32,

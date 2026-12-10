@@ -196,10 +196,15 @@ impl VolumeSizeLedger {
     }
 }
 
-/// Look up the 64-bit NTFS file reference number for an existing directory or file path
-/// without requesting read access or resolving reparse points.
+/// Look up the volume serial number and 64-bit NTFS file reference number for
+/// an existing directory or file path without requesting read access or
+/// resolving reparse points. File IDs are only meaningful together with
+/// their volume identity: a path below a volume mounted inside another
+/// volume (e.g. `C:\Mount`) carries the mounted volume's record numbers, so
+/// callers must compare the serial against the ledger's volume before
+/// trusting the record number.
 #[cfg(windows)]
-pub fn path_file_id(path: &Path) -> Option<u64> {
+pub fn path_volume_and_file_id(path: &Path) -> Option<(u32, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -227,7 +232,10 @@ pub fn path_file_id(path: &Path) -> Option<u64> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe { GetFileInformationByHandle(handle, &mut info) } != 0;
     unsafe { CloseHandle(handle) };
-    ok.then_some((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
+    ok.then_some((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
 }
 
 /// Open a lightweight handle to an NTFS volume root (`C:\`) suitable for `OpenFileById`.

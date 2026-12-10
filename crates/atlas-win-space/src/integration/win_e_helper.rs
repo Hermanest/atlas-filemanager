@@ -40,10 +40,10 @@ use windows_sys::Win32::{
             AllowSetForegroundWindow, CallNextHookEx, CreateWindowExW, DefWindowProcW,
             DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW, PostMessageW,
             PostQuitMessage, RegisterClassExW, SetWindowsHookExW, TranslateMessage,
-            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, HWND_MESSAGE,
-            KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY,
-            WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION,
-            WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, KBDLLHOOKSTRUCT,
+            LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
+            WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -138,7 +138,9 @@ fn is_state_enabled(state: StartupTaskState) -> bool {
 
 fn find_helper_window() -> HWND {
     let class_name = wide(WINDOW_CLASS);
-    unsafe { FindWindowExW(HWND_MESSAGE, 0, class_name.as_ptr(), null()) }
+    // The helper window is a hidden top-level window (not message-only) so it
+    // receives system broadcasts such as WM_POWERBROADCAST.
+    unsafe { FindWindowExW(0, 0, class_name.as_ptr(), null()) }
 }
 
 fn spawn_helper_process() -> io::Result<()> {
@@ -595,7 +597,7 @@ pub(super) fn run_helper(from_session: bool) {
 
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             class_name.as_ptr(),
             0,
@@ -603,7 +605,7 @@ pub(super) fn run_helper(from_session: bool) {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            0,
             0,
             hinstance,
             null(),
