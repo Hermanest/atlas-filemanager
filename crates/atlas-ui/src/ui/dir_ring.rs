@@ -10,11 +10,13 @@
 use atlas_model::clamp::ClampLenient;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, hsla, point, px, size, Bounds, BoxShadow, ContentMask, Context, Corners,
-    CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    canvas, div, fill, hsla, point, px, size, Bounds, BoxShadow, ContentMask, Context, Corners,
+    CursorStyle, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     RenderImage, Window,
 };
-use std::collections::VecDeque;
+use gpui::ColorExt as _;
+use gpui_component::ActiveTheme;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -58,6 +60,37 @@ const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 /// Natural rate (1/s) of the hover lean's critically damped spring: it starts
 /// and stops smoothly instead of jumping toward the pointer.
 const LEAN_RATE: f32 = 9.;
+/// Cards in a full turn. Fewer spread around the whole ring; more keep this
+/// spacing and the ring pages through them.
+const SLOTS: usize = 7;
+/// Cards on each side of the front that can be on screen.
+const SHOWN: i64 = 3;
+/// Cards past those fetched ahead, so a throw doesn't land on placeholders.
+const PREFETCH: i64 = 4;
+
+pub(crate) enum RingCardContent {
+    Ready(Arc<RenderImage>),
+    Loading,
+    Missing,
+}
+
+pub(crate) trait RingSource {
+    fn len(&self) -> usize;
+    fn card(&self, index: usize, cx: &mut gpui::App) -> RingCardContent;
+}
+
+/// No cards, until the inspector hands the ring a source.
+struct Empty;
+
+impl RingSource for Empty {
+    fn len(&self) -> usize {
+        0
+    }
+
+    fn card(&self, _: usize, _: &mut gpui::App) -> RingCardContent {
+        RingCardContent::Missing
+    }
+}
 
 struct Drag {
     start_x: f32,
@@ -66,7 +99,7 @@ struct Drag {
 
 pub(crate) struct DirRing {
     key: PathBuf,
-    items: Vec<Arc<RenderImage>>,
+    source: Box<dyn RingSource>,
     angle: f32,
     velocity: f32,
     /// Card the ring settles on, in card steps (its angle is `rest * step`).
@@ -89,7 +122,7 @@ impl DirRing {
     pub(crate) fn new() -> Self {
         Self {
             key: PathBuf::new(),
-            items: Vec::new(),
+            source: Box::new(Empty),
             angle: 0.,
             velocity: 0.,
             rest: 0.,
@@ -105,7 +138,7 @@ impl DirRing {
     }
 
     /// Replace the cards; a different folder restarts the ring at its first card.
-    pub(crate) fn set_items(&mut self, key: &PathBuf, items: Vec<Arc<RenderImage>>) {
+    pub(crate) fn set_source(&mut self, key: &PathBuf, source: impl RingSource + 'static) {
         if self.key != *key {
             self.key = key.clone();
             self.angle = 0.;
@@ -113,11 +146,24 @@ impl DirRing {
             self.rest = 0.;
             self.drag = None;
         }
-        self.items = items;
+        self.source = Box::new(source);
     }
 
     fn step_angle(&self) -> f32 {
-        TAU / self.items.len().max(1) as f32
+        TAU / self.source.len().clamp(1, SLOTS) as f32
+    }
+
+    /// Cards within `reach` of the one in front at `angle`.
+    /// Half a turn either way at most, so a short list never yields the same card twice.
+    fn near(&self, angle: f32, reach: i64) -> impl Iterator<Item = (usize, f32)> {
+        let n = self.source.len() as i64;
+        let step = self.step_angle();
+        let front = (-angle / step).round() as i64;
+
+        (-reach..=reach).filter_map(move |r| {
+            let theta = angle + step * (front + r) as f32;
+            (n > 0 && theta.abs() < PI).then(|| ((front + r).rem_euclid(n) as usize, theta))
+        })
     }
 
     fn angle_per_px(&self) -> f32 {
@@ -217,7 +263,7 @@ impl DirRing {
     }
 
     fn advance(&mut self, dt: f32) -> bool {
-        if self.items.len() < 2 {
+        if self.source.len() < 2 {
             self.angle = 0.;
             self.velocity = 0.;
             self.rest = 0.;
@@ -272,15 +318,31 @@ impl Render for DirRing {
         }
         let this = cx.entity();
         let angle = self.angle + self.lean;
-        let n = self.items.len();
-        let step = if n == 0 { 0. } else { TAU / n as f32 };
+        let step = self.step_angle();
+        let placeholder = cx.theme().muted_foreground;
 
-        let mut cards: Vec<(f32, [f32; 4], f32, Arc<RenderImage>)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, texture)| {
-                let theta = angle + step * i as f32;
+        // Fetch ahead of the shown cards too, so they're ready by the time they turn in
+        let mut textures = HashMap::new();
+        let mut loading = false;
+        let near: Vec<(usize, f32)> = self.near(angle, SHOWN + PREFETCH).collect();
+
+        for &(i, _) in &near {
+            match self.source.card(i, cx) {
+                RingCardContent::Ready(texture) => {
+                    textures.insert(i, texture);
+                }
+                RingCardContent::Loading => loading = true,
+                RingCardContent::Missing => {}
+            }
+        }
+
+        if loading {
+            window.request_animation_frame();
+        }
+
+        let mut cards: Vec<(f32, [f32; 4], f32, Option<Arc<RenderImage>>)> = near
+            .into_iter()
+            .filter_map(|(i, theta)| {
                 let depth = theta.cos();
                 if depth < FRONT_CUTOFF {
                     return None;
@@ -289,11 +351,16 @@ impl Render for DirRing {
                 // Fade in over the first stretch of the front arc.
                 let edge_fade = ((depth - FRONT_CUTOFF) / 0.45).clamp(0., 1.);
                 let scale = BACK_SCALE + (1. - BACK_SCALE) * near;
-                let natural = texture.size(0);
-                let (nw, nh) = (
-                    i32::from(natural.width).max(1) as f32,
-                    i32::from(natural.height).max(1) as f32,
-                );
+                let texture = textures.get(&i).cloned();
+
+                // A card without a picture yet is a 4:3 placeholder
+                let (nw, nh) = texture.as_ref().map_or((4., 3.), |texture| {
+                    let natural = texture.size(0);
+                    (
+                        i32::from(natural.width).max(1) as f32,
+                        i32::from(natural.height).max(1) as f32,
+                    )
+                });
 
                 let fit = (BOX_W / nw).min(BOX_H / nh) * scale;
                 let (w, h) = (nw * fit, nh * fit);
@@ -303,8 +370,7 @@ impl Render for DirRing {
 
                 let opacity = (0.3 + 0.7 * near * near) * edge_fade;
 
-                let from_front = (theta + PI).rem_euclid(TAU) - PI;
-                Some((from_front.abs(), [x, y, w, h], opacity, texture.clone()))
+                Some((theta.abs(), [x, y, w, h], opacity, texture))
             })
             .collect();
 
@@ -336,7 +402,7 @@ impl Render for DirRing {
                             });
                         }
                     },
-                    move |bounds, _, window, _| {
+                    move |bounds, _, window, cx| {
                         let unit = f32::from(window.rem_size()) / crate::ui::BASE_PX;
 
                         let shadows = [
@@ -364,7 +430,7 @@ impl Render for DirRing {
                         for (i, (from_front, _, opacity, texture)) in cards.iter().enumerate() {
                             window.with_element_opacity(Some(*opacity), |window| {
                                 window.paint_drop_shadows(rects[i], Corners::all(px(8.)), &shadows);
-                                let _ = window.paint_image_subpixel(rects[i], texture.clone());
+                                paint_card(window, rects[i], texture, placeholder, cx);
                             });
 
                             let Some(back) = i.checked_sub(1) else {
@@ -388,8 +454,8 @@ impl Render for DirRing {
 
                             window.with_content_mask(Some(mask), |window| {
                                 window.with_element_opacity(Some(cards[back].2 * mix), |window| {
-                                    let _ = window
-                                        .paint_image_subpixel(rects[back], cards[back].3.clone());
+                                    let texture = &cards[back].3;
+                                    paint_card(window, rects[back], texture, placeholder, cx);
                                 });
                             });
                         }
@@ -449,6 +515,35 @@ impl Render for DirRing {
     }
 }
 
+/// A card's picture, or while it loads an image 
+/// glyph in the middle, scaled with the card.
+fn paint_card(
+    window: &mut Window,
+    rect: Bounds<Pixels>,
+    texture: &Option<Arc<RenderImage>>,
+    tint: Hsla,
+    cx: &gpui::App,
+) {
+    if let Some(texture) = texture {
+        let _ = window.paint_image_subpixel(rect, texture.clone());
+        return;
+    }
+
+    // A light tint with a faint outline, so the card's bounds read on any background
+    let card = fill(rect, tint.opacity(0.12))
+        .corner_radii(Corners::all(px(8.)))
+        .border_widths(px(1.))
+        .border_color(tint.opacity(0.28));
+
+    window.paint_quad(card);
+
+    let side = rect.size.width.min(rect.size.height) * 0.3;
+    let glyph = Bounds::new(rect.center() - point(side, side) * 0.5, size(side, side));
+    let path = crate::ui::icons::AtlasIcon::Image.path();
+
+    let _ = window.paint_svg(glyph, path.into(), None, Default::default(), tint, cx);
+}
+
 /// How much of the back card to show over the front one where they overlap,
 /// given how much further from the front the back card is `gap` in radians,
 /// easing to none once the gap reaches `width`.
@@ -469,11 +564,20 @@ mod tests {
 
     #[test]
     fn a_slow_release_settles_on_the_nearest_card() {
-        let pixel = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
-        let texture = Arc::new(RenderImage::new(vec![image::Frame::new(pixel)]));
+        struct Six;
+
+        impl RingSource for Six {
+            fn len(&self) -> usize {
+                6
+            }
+
+            fn card(&self, _: usize, _: &mut gpui::App) -> RingCardContent {
+                RingCardContent::Loading
+            }
+        }
 
         let mut ring = DirRing::new();
-        ring.set_items(&PathBuf::from("/x"), vec![texture; 6]);
+        ring.set_source(&PathBuf::from("/x"), Six);
 
         let step = ring.step_angle();
         let t = Instant::now();

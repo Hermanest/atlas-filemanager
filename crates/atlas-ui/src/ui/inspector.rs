@@ -159,11 +159,6 @@ fn preview_fingerprint(app: &App) -> u64 {
     }
 
     hash_preview_result(app.state.preview.results.get(&tab), &mut hasher);
-    if let Some(PreviewResult::Dir { entries, .. }) = app.state.preview.results.get(&tab) {
-        for path in dir_media_paths(entries) {
-            app.grid_thumbnail(path).is_some().hash(&mut hasher);
-        }
-    }
     app.state.preview.metadata.get(&tab).hash(&mut hasher);
 
     if let Some(multi) = app.state.preview.multi.get(&tab) {
@@ -819,28 +814,6 @@ impl App {
         let tex = rgba_to_render_image(rgba, w, h)?;
         self.preview_textures.insert(tab, (path, tex.clone()));
         Some(tex)
-    }
-
-    /// Get-or-build the cached multi-selection thumbnail textures for the focused tab.
-    fn focused_multi_textures(&mut self) -> Vec<(PathBuf, Arc<RenderImage>)> {
-        let tab = self.state.focused_tile;
-        let Some(multi) = self.state.preview.multi.get(&tab) else {
-            return Vec::new();
-        };
-        // Rebuild only when the set of decoded images grew.
-        let need = multi.images.len();
-        let have = self.multi_textures.get(&tab).map_or(0, std::vec::Vec::len);
-        if have != need {
-            let built: Vec<(PathBuf, Arc<RenderImage>)> = multi
-                .images
-                .iter()
-                .filter_map(|(p, img)| {
-                    rgba_to_render_image(&img.rgba, img.width, img.height).map(|t| (p.clone(), t))
-                })
-                .collect();
-            self.multi_textures.insert(tab, built);
-        }
-        self.multi_textures.get(&tab).cloned().unwrap_or_default()
     }
 
     /// Toggle the expanded (near-full-window) preview for the focused tab. Bound to
@@ -2262,16 +2235,13 @@ impl App {
             .as_deref()
             .is_some_and(atlas_core::fs::archive::is_archive_path);
         let media: Vec<PathBuf> = match self.state.preview.results.get(&tab) {
-            Some(PreviewResult::Dir { entries, .. }) if !in_archive => {
-                dir_media_paths(entries).into_iter().cloned().collect()
-            }
+            Some(PreviewResult::Dir { entries, .. }) if !in_archive => entries
+                .iter()
+                .filter(|e| !e.is_dir && is_ring_media(e.extension.as_deref()))
+                .map(|e| e.path.clone())
+                .collect(),
             _ => Vec::new(),
         };
-        self.request_dir_ring_thumbnails(&media);
-        let ring_cards: Vec<Arc<RenderImage>> = media
-            .iter()
-            .filter_map(|path| self.grid_thumbnail(path))
-            .collect();
         let Some(PreviewResult::Dir {
             entries,
             total_count,
@@ -2326,21 +2296,9 @@ impl App {
                 extension: e.extension.clone(),
             });
         }
-        // Only real thumbnails are shown; while media thumbnails are still
-        // loading, reserve the exact ring footprint so the stats and list do
-        // not jump downward by 236 px when the first thumbnail arrives.
-        let hero = if ring_cards.is_empty() {
-            if media.is_empty() {
-                None
-            } else {
-                Some(div().w(px(236.)).h(px(236.)).mx_auto().into_any_element())
-            }
-        } else {
-            let key = container.clone().unwrap_or_default();
-            let ring = crate::ui::dir_ring::ensure(&mut self.dir_ring, cx);
-            ring.update(cx, |ring, _| ring.set_items(&key, ring_cards));
-            Some(ring.into_any_element())
-        };
+
+        let key = container.clone().unwrap_or_default();
+        let hero = Self::media_ring(&mut self.dir_ring, key, media, cx);
         let stats = self.stat_row(
             [
                 (AtlasIcon::Folder, dirs, "inspector_kind_folders"),
@@ -2510,6 +2468,27 @@ impl App {
             .into_any_element()
     }
 
+    fn media_ring(
+        slot: &mut Option<Entity<crate::ui::dir_ring::DirRing>>,
+        key: PathBuf,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if paths.is_empty() {
+            return None;
+        }
+
+        let source = DirRingSource {
+            paths,
+            app: cx.entity().downgrade(),
+        };
+
+        let ring = crate::ui::dir_ring::ensure(slot, cx);
+        ring.update(cx, |ring, _| ring.set_source(&key, source));
+
+        Some(ring.into_any_element())
+    }
+
     fn render_multi(
         &mut self,
         summary: &SelectionSummary,
@@ -2517,35 +2496,18 @@ impl App {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let textures = self.focused_multi_textures();
         let (fg, border) = (cx.theme().foreground, cx.theme().border);
-        // Real thumbnails only, orbiting in the ring; no ring when nothing decoded.
-        // PDFs rasterise to a mostly blank white page: not worth a ring card.
-        let cards: Vec<Arc<RenderImage>> = textures
-            .iter()
-            .filter(|(path, _)| {
-                !path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-            })
-            .take(RING_LIMIT)
-            .map(|(_, texture)| texture.clone())
+        // The selected images and videos in the ring
+        let paths: Vec<PathBuf> = self
+            .selected_paths()
+            .into_iter()
+            .filter(|path| is_ring_media(path.extension().and_then(|e| e.to_str())))
             .collect();
-        let hero = if cards.is_empty() {
-            None
-        } else {
-            let key = PathBuf::from(format!(
-                "multi:{}:{}",
-                summary.count,
-                textures
-                    .first()
-                    .map(|(p, _)| p.display().to_string())
-                    .unwrap_or_default()
-            ));
-            let ring = crate::ui::dir_ring::ensure(&mut self.dir_ring, cx);
-            ring.update(cx, |ring, _| ring.set_items(&key, cards));
-            Some(ring.into_any_element())
-        };
+
+        let key = paths
+            .first()
+            .map(|first| PathBuf::from(format!("multi:{}:{}", summary.count, first.display())));
+        let hero = Self::media_ring(&mut self.dir_ring, key.unwrap_or_default(), paths, cx);
         let others = summary
             .count
             .saturating_sub(summary.dir_count + summary.image_count);
@@ -2935,25 +2897,47 @@ impl App {
     }
 }
 
-/// Cards the folder ring can orbit.
-/// Kept small on purpose: a crowded ring hides the picture in front.
-const RING_LIMIT: usize = 7;
+struct DirRingSource {
+    paths: Vec<PathBuf>,
+    app: WeakEntity<App>,
+}
 
-/// Files of a folder preview that have a real picture to show (images, videos).
-fn dir_media_paths(entries: &[atlas_model::preview_cache::DirPreviewEntry]) -> Vec<&PathBuf> {
-    entries
-        .iter()
-        .filter(|e| {
-            !e.is_dir
-                && e.extension.as_deref().is_some_and(|ext| {
-                    let ext = ext.to_ascii_lowercase();
-                    atlas_model::preview_cache::is_image_ext(&ext)
-                        || atlas_model::preview_cache::is_video_ext(&ext)
-                })
-        })
-        .map(|e| &e.path)
-        .take(RING_LIMIT)
-        .collect()
+impl crate::ui::dir_ring::RingSource for DirRingSource {
+    fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    fn card(&self, index: usize, cx: &mut gpui::App) -> crate::ui::dir_ring::RingCardContent {
+        use crate::ui::dir_ring::RingCardContent;
+        use crate::ui::thumbs::ThumbState;
+
+        let path = &self.paths[index];
+        let state = self
+            .app
+            .update(cx, |app, _| {
+                let state = app.thumb_textures.get(path);
+                if !matches!(state, Some(ThumbState::Ready(_) | ThumbState::Missing)) {
+                    app.request_dir_ring_thumbnails(std::slice::from_ref(path));
+                }
+                state
+            })
+            .ok()
+            .flatten();
+
+        match state {
+            Some(ThumbState::Ready(texture)) => RingCardContent::Ready(texture),
+            Some(ThumbState::Missing) => RingCardContent::Missing,
+            _ => RingCardContent::Loading,
+        }
+    }
+}
+
+fn is_ring_media(extension: Option<&str>) -> bool {
+    extension.is_some_and(|ext| {
+        let ext = ext.to_ascii_lowercase();
+        atlas_model::preview_cache::is_image_ext(&ext)
+            || atlas_model::preview_cache::is_video_ext(&ext)
+    })
 }
 
 /// Cards the multi-selection carousel can cycle through.

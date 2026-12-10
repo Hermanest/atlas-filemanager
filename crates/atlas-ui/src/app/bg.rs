@@ -1450,13 +1450,6 @@ impl App {
                     // Only the panes showing this path care about the texture;
                     // notify_all here repainted every pane per decoded thumbnail.
                     let tabs = self.affected_tabs_for_path(&path);
-                    // The folder preview's ring shows this file's thumbnail.
-                    if self
-                        .shown_preview_path(self.state.focused_tile)
-                        .is_some_and(|dir| path.parent() == Some(dir.as_path()))
-                    {
-                        info.changed = true;
-                    }
                     #[cfg(windows)]
                     let recycle_icon = path == Self::shell_recycle_bin_icon_key();
                     self.apply_grid_thumbnail(path, rgba, width, height);
