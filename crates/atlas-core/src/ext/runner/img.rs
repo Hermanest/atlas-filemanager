@@ -1,7 +1,8 @@
 #![allow(clippy::disallowed_methods)]
 // reason: preview functions run on blocking workers and must touch files.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use atlas_model::preview_cache::PreviewResult;
 
@@ -27,6 +28,22 @@ pub(crate) fn image_file_to_preview(path: &Path) -> PreviewResult {
             }
         }
         Err(e) => PreviewResult::Error(e.to_string()),
+    }
+}
+
+pub(crate) fn is_layered_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb"))
+}
+
+pub(crate) fn layered_image_preview(
+    path: &Path,
+    tools: &HashMap<String, PathBuf>,
+) -> PreviewResult {
+    match tools.get("magick") {
+        Some(magick) => run_magick_preview(path, magick),
+        None => PreviewResult::Error("Preview unavailable: ImageMagick not found".into()),
     }
 }
 
