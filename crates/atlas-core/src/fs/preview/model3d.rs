@@ -15,11 +15,11 @@ use atlas_model::previewer::{PreviewFuture, Previewer};
 pub(super) struct ModelPreviewer;
 
 impl Previewer for ModelPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "model3d"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &["glb", "gltf", "fbx", "obj", "stl"]
     }
 

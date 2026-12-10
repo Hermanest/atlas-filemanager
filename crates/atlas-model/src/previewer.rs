@@ -11,10 +11,10 @@ pub type PreviewFuture<'a> = Pin<Box<dyn Future<Output = PreviewResult> + Send +
 /// A decoder for one family of files, registered under the extensions it handles.
 pub trait Previewer: Send + Sync {
     /// Name shown in registration errors.
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
 
     /// Lowercase extensions without the leading dot.
-    fn extensions(&self) -> &'static [&'static str];
+    fn extensions(&self) -> &[&str];
 
     /// Full inspector preview.
     fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a>;
@@ -57,8 +57,8 @@ pub trait Previewer: Send + Sync {
 pub enum RegisterError {
     DuplicateExtension {
         ext: String,
-        existing: &'static str,
-        rejected: &'static str,
+        existing: String,
+        rejected: String,
     },
 }
 
@@ -108,14 +108,14 @@ impl PreviewRegistry {
             let existing = self
                 .by_ext
                 .get(ext)
-                .map(|&index| self.previewers[index].id())
-                .or_else(|| exts[..i].contains(ext).then(|| previewer.id()));
+                .map(|&index| self.previewers[index].id().to_owned())
+                .or_else(|| exts[..i].contains(ext).then(|| previewer.id().to_owned()));
 
             if let Some(existing) = existing {
                 let err = RegisterError::DuplicateExtension {
                     ext: ext.clone(),
                     existing,
-                    rejected: previewer.id(),
+                    rejected: previewer.id().to_owned(),
                 };
 
                 tracing::error!("{err}");
@@ -170,11 +170,11 @@ mod tests {
     struct Fake(&'static str, &'static [&'static str]);
 
     impl Previewer for Fake {
-        fn id(&self) -> &'static str {
+        fn id(&self) -> &str {
             self.0
         }
 
-        fn extensions(&self) -> &'static [&'static str] {
+        fn extensions(&self) -> &[&str] {
             self.1
         }
 
@@ -215,8 +215,8 @@ mod tests {
             err,
             RegisterError::DuplicateExtension {
                 ext: "png".into(),
-                existing: "image",
-                rejected: "other",
+                existing: "image".into(),
+                rejected: "other".into(),
             }
         );
         assert_eq!(registry.for_ext("psd").id(), "fallback");
@@ -231,8 +231,8 @@ mod tests {
             err,
             RegisterError::DuplicateExtension {
                 ext: "md".into(),
-                existing: "twice",
-                rejected: "twice",
+                existing: "twice".into(),
+                rejected: "twice".into(),
             }
         );
     }

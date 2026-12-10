@@ -12,11 +12,11 @@ use super::MAX_IMAGE_PREVIEW_EDGE;
 pub(super) struct ImagePreviewer;
 
 impl Previewer for ImagePreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "image"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &[
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "svg",
         ]

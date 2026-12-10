@@ -16,11 +16,11 @@ const CSV_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) struct DocumentPreviewer;
 
 impl Previewer for DocumentPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "document"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &[
             "docx", "csv", "tsv", "xls", "xlsx", "ods", "pptx", "psd", "psb",
         ]
@@ -62,11 +62,11 @@ fn document_preview(path: &Path) -> PreviewResult {
 pub(super) struct PdfPreviewer;
 
 impl Previewer for PdfPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "pdf"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &["pdf"]
     }
 

@@ -8,11 +8,11 @@ use super::syntax::highlight_text;
 pub(super) struct FallbackPreviewer;
 
 impl Previewer for FallbackPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "fallback"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &[]
     }
 

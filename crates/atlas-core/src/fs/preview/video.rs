@@ -13,11 +13,11 @@ use super::MAX_IMAGE_PREVIEW_EDGE;
 pub(super) struct VideoPreviewer;
 
 impl Previewer for VideoPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "video"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &[
             "mp4", "mkv", "mov", "webm", "avi", "flv", "wmv", "m4v", "mpeg", "mpg", "3gp", "ts",
             "mts", "m2ts", "vob", "asf",
