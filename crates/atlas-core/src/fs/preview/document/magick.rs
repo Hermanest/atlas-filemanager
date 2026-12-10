@@ -1,8 +1,8 @@
 #![allow(clippy::disallowed_methods)]
 // reason: preview functions run on blocking workers and must touch files.
+//! PSD/PSB previews rendered through ImageMagick.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use atlas_model::preview_cache::PreviewResult;
 
@@ -31,23 +31,21 @@ pub(crate) fn image_file_to_preview(path: &Path) -> PreviewResult {
     }
 }
 
-pub(crate) fn is_layered_image(path: &Path) -> bool {
+pub(super) fn is_layered_image(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb"))
 }
 
-pub(crate) fn layered_image_preview(
-    path: &Path,
-    tools: &HashMap<String, PathBuf>,
-) -> PreviewResult {
-    match tools.get("magick") {
-        Some(magick) => run_magick_preview(path, magick),
+/// Render with ImageMagick found on `PATH`.
+pub(super) fn layered_image_preview(path: &Path) -> PreviewResult {
+    match crate::ext::registry::binary_path("magick") {
+        Some(magick) => run_magick_preview(path, &magick),
         None => PreviewResult::Error("Preview unavailable: ImageMagick not found".into()),
     }
 }
 
-pub(crate) fn run_magick_preview(path: &Path, magick: &Path) -> PreviewResult {
+fn run_magick_preview(path: &Path, magick: &Path) -> PreviewResult {
     let output =
         std::env::temp_dir().join(format!("atlas-magick-preview-{}.png", uuid::Uuid::new_v4()));
     let input = format!("{}[0]", path.to_string_lossy());

@@ -65,7 +65,7 @@ pub(crate) fn run_declarative_preview(cmd: &CommandRef, input: &Path) -> Preview
     let ran = cmd_proc.output();
     let result = match ran {
         Ok(out) if out.status.success() => match cmd.command.output {
-            PreviewOutput::Image => super::img::image_file_to_preview(&output),
+            PreviewOutput::Image => crate::fs::preview::document::image_file_to_preview(&output),
             _ => std::fs::read_to_string(&output)
                 .map_err(|e| e.to_string())
                 .and_then(|json| ext_preview_from_json(&json))
