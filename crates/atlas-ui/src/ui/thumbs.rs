@@ -9,7 +9,7 @@
 //! actually builds ask for a thumbnail.
 
 use crate::app::App;
-use crate::ui::inspector::rgba_to_render_image;
+use crate::ui::inspector::bgra_to_render_image;
 use atlas_model::app_state::BgResult;
 use gpui::ColorExt as _;
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage};
@@ -353,20 +353,7 @@ impl App {
             .await
             .ok()
             .flatten();
-            let bg = match result {
-                Some((rgba, width, height)) => BgResult::GridThumbnailReady {
-                    path: key,
-                    rgba,
-                    width,
-                    height,
-                },
-                None => BgResult::GridThumbnailReady {
-                    path: key,
-                    rgba: Vec::new(),
-                    width: 0,
-                    height: 0,
-                },
-            };
+            let bg = thumb_ready(key, result);
             let _ = tx.send(bg);
         });
     }
@@ -483,18 +470,7 @@ impl App {
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
-                    path: report,
-                    rgba,
-                    width,
-                    height,
-                },
-                Ok(Ok(None)) => BgResult::GridThumbnailReady {
-                    path: report,
-                    rgba: Vec::new(),
-                    width: 0,
-                    height: 0,
-                },
+                Ok(Ok(thumb)) => thumb_ready(report, thumb),
                 Err(_) => BgResult::GridThumbnailSkipped { path: report },
             };
             let _ = tx.send(bg);
@@ -573,18 +549,7 @@ impl App {
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
-                    path: report,
-                    rgba,
-                    width,
-                    height,
-                },
-                Ok(Ok(None)) => BgResult::GridThumbnailReady {
-                    path: report,
-                    rgba: Vec::new(),
-                    width: 0,
-                    height: 0,
-                },
+                Ok(Ok(thumb)) => thumb_ready(report, thumb),
                 Err(_) => BgResult::GridThumbnailSkipped { path: report },
             };
             let _ = tx.send(bg);
@@ -603,7 +568,7 @@ impl App {
     pub(crate) fn apply_grid_thumbnail(
         &mut self,
         path: PathBuf,
-        rgba: Vec<u8>,
+        bgra: Vec<u8>,
         width: usize,
         height: usize,
     ) {
@@ -613,10 +578,10 @@ impl App {
         if !was_ext {
             self.native_thumb_inflight = self.native_thumb_inflight.saturating_sub(1);
         }
-        let state = if rgba.is_empty() {
+        let state = if bgra.is_empty() {
             ThumbState::Missing
         } else {
-            match rgba_to_render_image(&rgba, width, height) {
+            match bgra_to_render_image(bgra, width, height) {
                 Some(tex) => ThumbState::Ready(tex),
                 None => ThumbState::Missing,
             }
@@ -625,25 +590,29 @@ impl App {
     }
 }
 
+fn thumb_ready(path: PathBuf, thumb: Option<(Vec<u8>, usize, usize)>) -> BgResult {
+    let (mut bgra, width, height) = thumb.unwrap_or_default();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    
+    BgResult::GridThumbnailReady {
+        path,
+        bgra,
+        width,
+        height,
+    }
+}
+
 /// Decode `path` and box-resize so its longest edge is `max_edge`, returning packed
 /// RGBA8. Returns an empty vec on any failure (cached as a permanent miss).
 fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
     if atlas_core::fs::preview::is_cloud_placeholder(path) {
-        return BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba: Vec::new(),
-            width: 0,
-            height: 0,
-        };
+        return thumb_ready(path.to_path_buf(), None);
     }
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() == 0 {
-            return BgResult::GridThumbnailReady {
-                path: path.to_path_buf(),
-                rgba: Vec::new(),
-                width: 0,
-                height: 0,
-            };
+            return thumb_ready(path.to_path_buf(), None);
         }
     }
 
@@ -670,18 +639,5 @@ fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
     #[cfg(target_os = "linux")]
     let result = result.or_else(|| atlas_core::fs::preview::freedesktop_thumbnail(path, max_edge));
 
-    match result {
-        Some((rgba, width, height)) => BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba,
-            width,
-            height,
-        },
-        None => BgResult::GridThumbnailReady {
-            path: path.to_path_buf(),
-            rgba: Vec::new(),
-            width: 0,
-            height: 0,
-        },
-    }
+    thumb_ready(path.to_path_buf(), result)
 }

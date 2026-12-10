@@ -407,8 +407,22 @@ pub fn rgba_to_render_image(rgba: &[u8], width: usize, height: usize) -> Option<
     for pixel in buf.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, buf)?;
+    bgra_to_render_image(buf, width, height)
+}
+
+/// Wraps pixels already in GPUI's BGRA order without copying them.
+pub fn bgra_to_render_image(
+    bgra: Vec<u8>,
+    width: usize,
+    height: usize,
+) -> Option<Arc<RenderImage>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    
+    let image = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
     let frame = image::Frame::new(image);
+    
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
 
