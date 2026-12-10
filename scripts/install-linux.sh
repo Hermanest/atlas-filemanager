@@ -72,40 +72,44 @@ gpg --batch --homedir "$scratch/gnupg" --import "$scratch/key.asc" >/dev/null 2>
 gpg --batch --homedir "$scratch/gnupg" --armor --export "$fingerprint" > "$scratch/trusted.asc"
 [[ -s $scratch/trusted.asc ]] || fail 'Could not export the trusted repository key.'
 
+# Earlier installers wrote repositories named "atlas", which is easy to confuse with
+# the distribution's unrelated ATLAS math library. Remove only those old files.
+"${privileged[@]}" rm -f /etc/apt/sources.list.d/atlas.sources /etc/apt/keyrings/atlas.gpg   /etc/yum.repos.d/atlas.repo /etc/zypp/repos.d/atlas.repo /etc/atlas/atlas-signing-key.asc
+
 case "$manager" in
   apt)
-    gpg --batch --homedir "$scratch/gnupg" --dearmor --output "$scratch/atlas.gpg" "$scratch/trusted.asc"
-    "${privileged[@]}" install -Dm644 "$scratch/atlas.gpg" /etc/apt/keyrings/atlas.gpg
-    cat > "$scratch/atlas.sources" <<EOF
+    gpg --batch --homedir "$scratch/gnupg" --dearmor --output "$scratch/atlas-filemanager.gpg" "$scratch/trusted.asc"
+    "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.gpg" /etc/apt/keyrings/atlas-filemanager.gpg
+    cat > "$scratch/atlas-filemanager.sources" <<EOF
 Types: deb
 URIs: $repository_url/apt
 Suites: stable
 Components: main
 Architectures: amd64
-Signed-By: /etc/apt/keyrings/atlas.gpg
+Signed-By: /etc/apt/keyrings/atlas-filemanager.gpg
 EOF
-    "${privileged[@]}" install -Dm644 "$scratch/atlas.sources" /etc/apt/sources.list.d/atlas.sources
+    "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.sources" /etc/apt/sources.list.d/atlas-filemanager.sources
     "${privileged[@]}" apt-get update
     "${privileged[@]}" apt-get install -y atlas-filemanager ;;
   dnf|zypper)
-    "${privileged[@]}" install -Dm644 "$scratch/trusted.asc" /etc/atlas/atlas-signing-key.asc
-    cat > "$scratch/atlas.repo" <<EOF
-[atlas]
-name=Atlas stable
+    "${privileged[@]}" install -Dm644 "$scratch/trusted.asc" /etc/atlas-filemanager/atlas-signing-key.asc
+    cat > "$scratch/atlas-filemanager.repo" <<EOF
+[atlas-filemanager]
+name=Atlas File Manager (stable)
 baseurl=$repository_url/rpm/x86_64
 enabled=1
 priority=50
 gpgcheck=1
 repo_gpgcheck=1
-gpgkey=file:///etc/atlas/atlas-signing-key.asc
+gpgkey=file:///etc/atlas-filemanager/atlas-signing-key.asc
 EOF
     if [[ $manager == dnf ]]; then
-      "${privileged[@]}" install -Dm644 "$scratch/atlas.repo" /etc/yum.repos.d/atlas.repo
+      "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.repo" /etc/yum.repos.d/atlas-filemanager.repo
       "${privileged[@]}" dnf install -y atlas-filemanager
     else
-      "${privileged[@]}" install -Dm644 "$scratch/atlas.repo" /etc/zypp/repos.d/atlas.repo
-      "${privileged[@]}" zypper --gpg-auto-import-keys refresh atlas
-      "${privileged[@]}" zypper --non-interactive install --from atlas atlas-filemanager
+      "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.repo" /etc/zypp/repos.d/atlas-filemanager.repo
+      "${privileged[@]}" zypper --gpg-auto-import-keys refresh atlas-filemanager
+      "${privileged[@]}" zypper --non-interactive install --from atlas-filemanager atlas-filemanager
     fi ;;
   pacman)
     command -v pacman-key >/dev/null || fail 'pacman-key is required.'

@@ -163,9 +163,11 @@ class InstallerTests(unittest.TestCase):
         installer = (SCRIPTS / "install-linux.sh").read_text(encoding="utf-8")
         self.assertIn("apt-get install -y atlas-filemanager", installer)
         self.assertIn("dnf install -y atlas-filemanager", installer)
-        self.assertIn("zypper --non-interactive install --from atlas atlas-filemanager", installer)
+        self.assertIn("zypper --non-interactive install --from atlas-filemanager atlas-filemanager", installer)
         self.assertIn("pacman -Syu --needed atlas-filemanager", installer)
         self.assertIn("priority=50", installer)
+        self.assertIn("[atlas-filemanager]", installer)
+        self.assertNotIn("[atlas]\nname=", installer)
 
     def test_distribution_detection_without_mutating_the_system(self):
         for identity, manager in [("ubuntu", "apt"), ("debian", "apt"), ("linuxmint", "apt"), ("fedora", "dnf"), ("opensuse-tumbleweed", "zypper"), ("arch", "pacman"), ("endeavouros", "pacman")]:
