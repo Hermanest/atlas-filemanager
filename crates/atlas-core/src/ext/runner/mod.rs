@@ -11,33 +11,6 @@ mod icon_manager;
 pub use icon_manager::{
     activate_icon_variant, active_icon_variant, installed_icon_variants, InstalledIconVariant,
 };
-mod img;
-mod office;
-pub(crate) use office::delimited_bytes;
-
-/// Native document readers are also the fallback when optional providers are disabled.
-pub(crate) fn native_document_preview(path: &Path) -> atlas_model::preview_cache::PreviewResult {
-    let mut tools = HashMap::new();
-    if img::is_layered_image(path) {
-        if let Some(magick) = super::registry::binary_path("magick") {
-            tools.insert("magick".into(), magick);
-        }
-    }
-    document_preview(path, &tools)
-}
-
-/// Layered images go to ImageMagick; everything else to the office readers.
-fn document_preview(
-    path: &Path,
-    tools: &HashMap<String, PathBuf>,
-) -> atlas_model::preview_cache::PreviewResult {
-    if img::is_layered_image(path) {
-        img::layered_image_preview(path, tools)
-    } else {
-        office::builtin_document_preview(path, tools)
-    }
-}
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -94,11 +67,7 @@ pub fn run_preview(
     path: PathBuf,
 ) {
     rt.spawn_blocking(move || {
-        let result = if cmd.ext_id == "document-previews" {
-            document_preview(&path, &cmd.tools)
-        } else {
-            ext_preview::run_declarative_preview(&cmd, &path)
-        };
+        let result = ext_preview::run_declarative_preview(&cmd, &path);
         let _ = bg_tx.send(BgResult::PreviewReady { tab, path, result });
     });
 }

@@ -38,10 +38,10 @@ pub struct ToolInstallRequest {
     pub tool: ToolSpec,
 }
 
-/// Windows.Data.Pdf renders PDFs without the optional Poppler extension. Old
-/// installed document manifests must not block that fallback or download tools.
-fn native_pdf_preview(extension: &Extension, ext: &str) -> bool {
-    cfg!(windows) && extension.manifest.id == "document-previews" && ext.eq_ignore_ascii_case("pdf")
+/// Document previews became built-in in 0.1.5. A leftover `document-previews`
+/// manifest has no runnable commands, so it must not claim files or ask for tools.
+fn retired_extension(extension: &Extension) -> bool {
+    extension.manifest.id == "document-previews"
 }
 
 impl Registry {
@@ -182,7 +182,7 @@ impl Registry {
     /// `ext`. Returns the first match; required binaries must be present.
     pub fn previewer_for(&self, ext: &str) -> Option<CommandRef> {
         for extension in self.extensions.iter().filter(|e| e.enabled) {
-            if native_pdf_preview(extension, ext) {
+            if retired_extension(extension) {
                 continue;
             }
             for cmd in &extension.manifest.commands {
@@ -203,7 +203,7 @@ impl Registry {
 
     pub fn missing_preview_tools_for(&self, ext: &str) -> Option<(String, Vec<String>)> {
         for extension in self.extensions.iter().filter(|e| e.enabled) {
-            if native_pdf_preview(extension, ext) {
+            if retired_extension(extension) {
                 continue;
             }
             for cmd in &extension.manifest.commands {
@@ -452,9 +452,8 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_pdf_does_not_require_tools_from_an_old_document_manifest() {
+    fn retired_document_manifest_claims_nothing() {
         let manifest = Manifest::parse(
             r#"
 id = "document-previews"
@@ -466,11 +465,17 @@ title = "PDF preview"
 preview = true
 accepts = { extensions = ["pdf"] }
 requires = ["atlas-test-poppler-not-installed"]
+[[commands]]
+id = "word-preview"
+title = "Word preview"
+preview = true
+accepts = { extensions = ["docx"] }
 "#,
         )
         .unwrap();
         let mut registry = registry_with(manifest);
         assert!(registry.previewer_for("pdf").is_none());
+        assert!(registry.previewer_for("docx").is_none());
         assert!(registry.missing_preview_tools_for("pdf").is_none());
         assert!(registry.missing_preview_tools_for("PDF").is_none());
         assert!(registry.missing_preview_tool_install_for("pdf").is_none());

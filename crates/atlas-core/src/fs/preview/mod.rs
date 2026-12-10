@@ -13,14 +13,12 @@ mod linux_thumb;
 mod markdown;
 pub mod metadata;
 mod model3d;
-mod pdf;
 pub mod syntax;
 mod text;
 mod video;
 
 pub use archive::load_archive_preview;
 pub use linux_thumb::freedesktop_thumbnail;
-pub use pdf::{preview_pdf_public, preview_pdf_with_pdftoppm};
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -56,11 +54,10 @@ use atlas_model::preview_cache::{ImageData, MultiPreviewKey, PreviewResult};
 use atlas_model::previewer::{PreviewRegistry, Previewer};
 
 use audio::AudioPreviewer;
-use document::DocumentPreviewer;
+use document::{DocumentPreviewer, PdfPreviewer};
 use image::ImagePreviewer;
 use markdown::MarkdownPreviewer;
 use model3d::ModelPreviewer;
-use pdf::PdfPreviewer;
 use text::FallbackPreviewer;
 use video::VideoPreviewer;
 
