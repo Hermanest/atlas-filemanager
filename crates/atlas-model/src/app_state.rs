@@ -725,11 +725,11 @@ mod tests {
     struct FakePreviewer(&'static [&'static str], bool);
 
     impl Previewer for FakePreviewer {
-        fn id(&self) -> &'static str {
+        fn id(&self) -> &str {
             "fake"
         }
 
-        fn extensions(&self) -> &'static [&'static str] {
+        fn extensions(&self) -> &[&str] {
             self.0
         }
 

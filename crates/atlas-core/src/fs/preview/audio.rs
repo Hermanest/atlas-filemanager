@@ -6,11 +6,11 @@ use atlas_model::previewer::{PreviewFuture, Previewer};
 pub(super) struct AudioPreviewer;
 
 impl Previewer for AudioPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "audio"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &[
             "mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "aiff", "wv", "ape",
         ]

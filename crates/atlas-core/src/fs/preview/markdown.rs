@@ -8,11 +8,11 @@ use super::syntax::highlight_text;
 pub(super) struct MarkdownPreviewer;
 
 impl Previewer for MarkdownPreviewer {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "markdown"
     }
 
-    fn extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &[&str] {
         &["md", "markdown", "mdown", "mkd"]
     }
 
