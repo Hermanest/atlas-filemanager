@@ -5,17 +5,7 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
-### Fixed
-
-- Linux: the native repositories are now registered as `atlas-filemanager` (not `atlas`) so they are never confused with the distribution's ATLAS math library; the installer removes the old `atlas` repository entries and installs the `atlas-filemanager` package.
-- Context menu: navigating flyout submenus (e.g. Tags) with the arrow keys now keeps the selected row scrolled into view, including wrap-around navigation, using the same scroll-to-selection behavior as the root list while preserving selection and flyout behavior.
-- Network discovery: mDNS services are now listed under the address their SRV target advertises, never the responding proxy's address; services without an address record are left unresolved instead of showing the wrong machine.
-- Folder sizes: totals come from the ledger of the volume a folder actually lives on (mount points included), stop being served while a volume's journal is being rebuilt, and are only returned for folders the signed-in user can inspect.
-- Network shares: listing a server's shares now enumerates every batch and grows its buffer when a server has many shares, so later shares are no longer missing from the Network view.
-- Windows: the Win+E helper now hears resume-from-sleep notifications and reinstalls its keyboard hook afterwards instead of staying unhooked.
-- New-file templates (ShellNew) are now created on a background worker, so creating a file in a slow network folder no longer freezes the window.
-
-## [0.3.0] - 2026-12-09
+## [0.3.0] - 2026-12-10
 
 ### Added
 
@@ -28,6 +18,14 @@ Write user-facing release notes here. Release headings use
 
 ### Fixed
 
+- Linux: the native repositories are now registered as `atlas-filemanager` (not `atlas`) so they are never confused with the distribution's ATLAS math library; the installer removes the old `atlas` repository entries and installs the `atlas-filemanager` package.
+- Context menu: navigating flyout submenus (e.g. Tags) with the arrow keys now keeps the selected row scrolled into view, including wrap-around navigation, using the same scroll-to-selection behavior as the root list while preserving selection and flyout behavior.
+- Network discovery: mDNS services are now listed under the address their SRV target advertises, never the responding proxy's address; services without an address record are left unresolved instead of showing the wrong machine.
+- Folder sizes: totals come from the ledger of the volume a folder actually lives on (mount points included), stop being served while a volume's journal is being rebuilt, and are only returned for folders the signed-in user can inspect.
+- Network shares: listing a server's shares now enumerates every batch and grows its buffer when a server has many shares, so later shares are no longer missing from the Network view.
+- Windows: the Win+E helper now hears resume-from-sleep notifications and reinstalls its keyboard hook afterwards instead of staying unhooked.
+- New-file templates (ShellNew) are now created on a background worker, so creating a file in a slow network folder no longer freezes the window.
+- Folder sizes: files whose data is described in NTFS extension records (typically large, heavily fragmented files) are now counted, so folder totals match Windows Properties.
 - Opening a folder no longer selects its first entry; going up or back selects the folder you came from.
 - Custom icon themes apply immediately in every open pane and new windows, without a manual refresh.
 - The image preview zoom controls no longer disappear while you hover them.
