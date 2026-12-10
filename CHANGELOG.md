@@ -7,6 +7,7 @@ Write user-facing release notes here. Release headings use
 
 ### Fixed
 
+- Linux: the native repositories are now registered as `atlas-filemanager` (not `atlas`) so they are never confused with the distribution's ATLAS math library; the installer removes the old `atlas` repository entries and installs the `atlas-filemanager` package.
 - Context menu: navigating flyout submenus (e.g. Tags) with the arrow keys now keeps the selected row scrolled into view, including wrap-around navigation, using the same scroll-to-selection behavior as the root list while preserving selection and flyout behavior.
 - Network discovery: mDNS services are now listed under the address their SRV target advertises, never the responding proxy's address; services without an address record are left unresolved instead of showing the wrong machine.
 - Folder sizes: totals come from the ledger of the volume a folder actually lives on (mount points included), stop being served while a volume's journal is being rebuilt, and are only returned for folders the signed-in user can inspect.

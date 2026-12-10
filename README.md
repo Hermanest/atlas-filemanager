@@ -169,6 +169,7 @@ curl -fsSL https://neondeex.github.io/atlas-filemanager/install-linux.sh | sudo 
 paru -S atlas-filemanager-bin
 ```
 
+- **Package name:** the native package is called `atlas-filemanager` in every repository (`apt install atlas-filemanager`, `dnf install atlas-filemanager`, …). Do not install the distribution's own `atlas`, which is an unrelated linear-algebra library. The installer also replaces the repositories older versions added as `atlas` with `atlas-filemanager`.
 - **AppImage & tarballs:** [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest)
 - **Signed repositories & GPG:** [neondeex.github.io/atlas-filemanager](https://neondeex.github.io/atlas-filemanager/)
 - **Nix:** `flake.nix` is included at the repository root.
