@@ -634,7 +634,10 @@ mod windows_impl {
         let mft =
             atlas_win_space::mft_space::scan(&root, || !stop.load(Ordering::Acquire), |_, _| {})?;
         if mft.skipped > 0 {
-            eprintln!("[{letter}:\\] {} MFT records could not be sized", mft.skipped);
+            eprintln!(
+                "[{letter}:\\] {} MFT records could not be sized",
+                mft.skipped
+            );
         }
         let root_id = mft
             .records
