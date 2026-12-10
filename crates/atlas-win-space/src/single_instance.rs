@@ -69,7 +69,11 @@ fn pipe_name() -> OsString {
 }
 
 fn encode_request(open_window: bool, paths: &[PathBuf]) -> Vec<u8> {
-    let mut out = String::from(if open_window { HEADER_OPEN } else { HEADER_PING });
+    let mut out = String::from(if open_window {
+        HEADER_OPEN
+    } else {
+        HEADER_PING
+    });
     if open_window {
         for path in paths {
             if let Some(text) = path.to_str() {

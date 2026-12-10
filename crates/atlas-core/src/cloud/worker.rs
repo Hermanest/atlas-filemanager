@@ -586,7 +586,7 @@ impl Worker {
             }),
             // OAuth backends take no secret; rclone's built-in client id is used.
             RemoteKind::GoogleDrive => json!({ "scope": "drive" }),
-            RemoteKind::OneDrive => json!({}),
+            RemoteKind::OneDrive | RemoteKind::Dropbox => json!({}),
         };
         let backend = remote.kind.rclone_type().to_string();
         if !self.configuring.insert(id.clone()) {

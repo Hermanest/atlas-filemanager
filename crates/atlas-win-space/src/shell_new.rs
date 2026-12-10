@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT,
-    KEY_READ, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT, KEY_READ,
+    REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,18 +170,18 @@ fn parse_shell_new_key(
     prog_id: Option<&str>,
 ) -> Option<ShellNewTemplate> {
     // Check payload kind in Windows Explorer precedence: FileName > Data > NullFile.
-    let kind = if let Some(file_name) = query_string_value(key, "FileName").filter(|s| !s.is_empty())
-    {
-        let resolved = resolve_template_file(&file_name)?;
-        ShellNewKind::TemplateFile(resolved)
-    } else if let Some(bytes) = query_data_bytes(key, "Data") {
-        ShellNewKind::Data(bytes)
-    } else if value_exists(key, "NullFile") {
-        ShellNewKind::NullFile
-    } else {
-        // Command-only or handler-only entries are skipped.
-        return None;
-    };
+    let kind =
+        if let Some(file_name) = query_string_value(key, "FileName").filter(|s| !s.is_empty()) {
+            let resolved = resolve_template_file(&file_name)?;
+            ShellNewKind::TemplateFile(resolved)
+        } else if let Some(bytes) = query_data_bytes(key, "Data") {
+            ShellNewKind::Data(bytes)
+        } else if value_exists(key, "NullFile") {
+            ShellNewKind::NullFile
+        } else {
+            // Command-only or handler-only entries are skipped.
+            return None;
+        };
 
     // Resolve friendly display name: ShellNew\ItemName -> ProgID\FriendlyTypeName -> ProgID default.
     let label = query_string_value(key, "ItemName")
@@ -461,7 +461,14 @@ fn expand_indirect_string(raw: &str) -> Option<String> {
     let func = func?;
     let src = wide(trimmed);
     let mut out = [0u16; 512];
-    let hr = unsafe { func(src.as_ptr(), out.as_mut_ptr(), out.len() as u32, std::ptr::null_mut()) };
+    let hr = unsafe {
+        func(
+            src.as_ptr(),
+            out.as_mut_ptr(),
+            out.len() as u32,
+            std::ptr::null_mut(),
+        )
+    };
     if hr < 0 {
         return None;
     }
@@ -476,7 +483,8 @@ mod tests {
 
     #[test]
     fn creates_null_data_and_template_files_with_unique_names() {
-        let root = std::env::temp_dir().join(format!("atlas-shell-new-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("atlas-shell-new-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
@@ -508,7 +516,10 @@ mod tests {
             kind: ShellNewKind::TemplateFile(src_template),
         };
         let p4 = create_from_template(&root, &file_tpl).unwrap();
-        assert_eq!(p4.file_name().unwrap(), "New Microsoft Excel Worksheet.xlsx");
+        assert_eq!(
+            p4.file_name().unwrap(),
+            "New Microsoft Excel Worksheet.xlsx"
+        );
         assert_eq!(std::fs::read(&p4).unwrap(), b"PK\x03\x04excel-template");
 
         let _ = std::fs::remove_dir_all(&root);
@@ -521,7 +532,10 @@ mod tests {
         assert!(
             templates.iter().any(|t| t.ext == ".txt"),
             "expected .txt in ShellNew templates, got: {:?}",
-            templates.iter().map(|t| (&t.ext, &t.label)).collect::<Vec<_>>()
+            templates
+                .iter()
+                .map(|t| (&t.ext, &t.label))
+                .collect::<Vec<_>>()
         );
     }
 }

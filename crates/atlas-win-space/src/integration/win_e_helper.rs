@@ -408,21 +408,22 @@ unsafe extern "system" fn low_level_keyboard_proc(
 ) -> LRESULT {
     if code == HC_ACTION as i32 && lparam != 0 {
         let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        let injected =
-            (kb.flags & LLKHF_INJECTED) != 0 || kb.dwExtraInfo == ATLAS_MASK_EXTRA_INFO;
+        let injected = (kb.flags & LLKHF_INJECTED) != 0 || kb.dwExtraInfo == ATLAS_MASK_EXTRA_INFO;
         let msg = wparam as u32;
         if !injected {
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             if kb.vkCode == u32::from(VK_LWIN) {
                 if is_down {
-                    TRACKED_LWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                    TRACKED_LWIN_DOWN_MS
+                        .store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
                 } else if is_up {
                     TRACKED_LWIN_DOWN_MS.store(0, Ordering::Relaxed);
                 }
             } else if kb.vkCode == u32::from(VK_RWIN) {
                 if is_down {
-                    TRACKED_RWIN_DOWN_MS.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
+                    TRACKED_RWIN_DOWN_MS
+                        .store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
                 } else if is_up {
                     TRACKED_RWIN_DOWN_MS.store(0, Ordering::Relaxed);
                 }
@@ -616,7 +617,8 @@ pub(super) fn run_helper(from_session: bool) {
     }
     HELPER_HWND.store(hwnd, Ordering::Relaxed);
 
-    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) };
+    let hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinstance, 0) };
     if hook == 0 {
         unsafe {
             DestroyWindow(hwnd);

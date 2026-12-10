@@ -51,7 +51,13 @@ impl MultiResIcon {
     /// ~1.33× headroom keeps SVG/raster silhouettes sharp without upscaling blur.
     #[inline]
     pub fn for_size(&self, px: f32) -> Arc<RenderImage> {
-        let px = px * icon_scale();
+        self.for_size_at_scale(px, icon_scale())
+    }
+
+    /// [`Self::for_size`] with an explicit window scale (the global one is shared, so
+    /// tests must not depend on it).
+    pub fn for_size_at_scale(&self, px: f32, scale: f32) -> Arc<RenderImage> {
+        let px = px * scale;
         if px <= 24.0 {
             self.small.clone()
         } else if px <= 48.0 {

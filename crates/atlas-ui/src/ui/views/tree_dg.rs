@@ -855,143 +855,149 @@ impl Element for TreeDgElement {
                                 row.entry.is_hidden(),
                             ),
                             |window| {
-                        let icon_slot = row.layout.icon_slot;
-                        let icon_sz = ICON_SZ * zoom;
-                        let icon_b = icon_slot.to_bounds(origin);
-                        let icon_bounds = Bounds {
-                            origin: point(
-                                icon_b.origin.x
-                                    + px((f32::from(icon_b.size.width) - icon_sz) * 0.5),
-                                icon_b.origin.y
-                                    + px((f32::from(icon_b.size.height) - icon_sz) * 0.5),
-                            ),
-                            size: size(px(icon_sz), px(icon_sz)),
-                        };
-
-                        if row.selected && row.check_slot.is_some() {
-                            selection_checkbox::paint_animated(
-                                window,
-                                cx,
-                                icon_bounds.center(),
-                                selection_checkbox::ROW_SIZE * zoom,
-                                row.selected_at,
-                            );
-                        } else {
-                            if let Some(tex) = &row.icon_tex {
-                                let _ = window.paint_image(
-                                    icon_bounds,
-                                    icon_bounds,
-                                    Corners::all(px(0.0)),
-                                    tex.clone(),
-                                    0,
-                                    false,
-                                );
-                            } else {
-                                let icon_kind = if row.entry.kind() == FileKind::Dir {
-                                    AtlasIcon::Folder
-                                } else {
-                                    AtlasIcon::File
+                                let icon_slot = row.layout.icon_slot;
+                                let icon_sz = ICON_SZ * zoom;
+                                let icon_b = icon_slot.to_bounds(origin);
+                                let icon_bounds = Bounds {
+                                    origin: point(
+                                        icon_b.origin.x
+                                            + px((f32::from(icon_b.size.width) - icon_sz) * 0.5),
+                                        icon_b.origin.y
+                                            + px((f32::from(icon_b.size.height) - icon_sz) * 0.5),
+                                    ),
+                                    size: size(px(icon_sz), px(icon_sz)),
                                 };
-                                let icon_color = if row.selected && !row.editing {
-                                    colors.accent_fg
+
+                                if row.selected && row.check_slot.is_some() {
+                                    selection_checkbox::paint_animated(
+                                        window,
+                                        cx,
+                                        icon_bounds.center(),
+                                        selection_checkbox::ROW_SIZE * zoom,
+                                        row.selected_at,
+                                    );
                                 } else {
-                                    colors.accent
-                                };
-                                paint_theme_icon(
-                                    window,
-                                    cx,
-                                    origin,
-                                    icon_slot,
-                                    icon_kind,
-                                    windows_theme,
-                                    icon_sz,
-                                    icon_color,
-                                );
-                            }
-                            if row.entry.is_symlink() {
-                                crate::ui::views::rename::paint_symlink_badge(
-                                    window,
-                                    cx,
-                                    icon_bounds,
-                                    if row.selected && !row.editing {
-                                        colors.accent
+                                    if let Some(tex) = &row.icon_tex {
+                                        let _ = window.paint_image(
+                                            icon_bounds,
+                                            icon_bounds,
+                                            Corners::all(px(0.0)),
+                                            tex.clone(),
+                                            0,
+                                            false,
+                                        );
                                     } else {
-                                        cx.theme().background
-                                    },
-                                    if row.selected && !row.editing {
-                                        colors.accent_fg
-                                    } else {
-                                        colors.fg
-                                    },
-                                );
-                            }
-                        }
+                                        let icon_kind = if row.entry.kind() == FileKind::Dir {
+                                            AtlasIcon::Folder
+                                        } else {
+                                            AtlasIcon::File
+                                        };
+                                        let icon_color = if row.selected && !row.editing {
+                                            colors.accent_fg
+                                        } else {
+                                            colors.accent
+                                        };
+                                        paint_theme_icon(
+                                            window,
+                                            cx,
+                                            origin,
+                                            icon_slot,
+                                            icon_kind,
+                                            windows_theme,
+                                            icon_sz,
+                                            icon_color,
+                                        );
+                                    }
+                                    if row.entry.is_symlink() {
+                                        crate::ui::views::rename::paint_symlink_badge(
+                                            window,
+                                            cx,
+                                            icon_bounds,
+                                            if row.selected && !row.editing {
+                                                colors.accent
+                                            } else {
+                                                cx.theme().background
+                                            },
+                                            if row.selected && !row.editing {
+                                                colors.accent_fg
+                                            } else {
+                                                colors.fg
+                                            },
+                                        );
+                                    }
+                                }
 
-                        // 5. Filename (Principle 4: Per-cell GPU hardware clipping layer)
-                        if !row.editing {
-                            let name_bounds = row.layout.name_slot.to_bounds(origin);
-                            if name_bounds.size.width > px(0.0) {
-                                window.paint_layer(name_bounds, |window| {
-                                    let text_x = name_bounds.origin.x;
-                                    let text_y = origin.y + px(text_origin_y(row_slot.y, zoom));
-                                    let _ = row.name_line.paint(
-                                        point(text_x, text_y),
-                                        px(row_slot.h),
-                                        TextAlign::Left,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
+                                // 5. Filename (Principle 4: Per-cell GPU hardware clipping layer)
+                                if !row.editing {
+                                    let name_bounds = row.layout.name_slot.to_bounds(origin);
+                                    if name_bounds.size.width > px(0.0) {
+                                        window.paint_layer(name_bounds, |window| {
+                                            let text_x = name_bounds.origin.x;
+                                            let text_y =
+                                                origin.y + px(text_origin_y(row_slot.y, zoom));
+                                            let _ = row.name_line.paint(
+                                                point(text_x, text_y),
+                                                px(row_slot.h),
+                                                TextAlign::Left,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }
 
-                        // 6. Aligned metadata: Size (Principle 4 & 7: Clipped and degraded)
-                        if let (Some(size_slot), Some(size_line)) =
-                            (row.layout.size_slot, &row.size_line)
-                        {
-                            let size_bounds = size_slot.to_bounds(origin);
-                            if size_bounds.size.width > px(0.0) {
-                                window.paint_layer(size_bounds, |window| {
-                                    let text_w = line_width(size_line);
-                                    let text_x =
-                                        size_bounds.origin.x + size_bounds.size.width - px(text_w);
-                                    let text_y = origin.y + px(text_origin_y(row_slot.y, zoom));
-                                    let _ = size_line.paint(
-                                        point(text_x, text_y),
-                                        px(row_slot.h),
-                                        TextAlign::Left,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
+                                // 6. Aligned metadata: Size (Principle 4 & 7: Clipped and degraded)
+                                if let (Some(size_slot), Some(size_line)) =
+                                    (row.layout.size_slot, &row.size_line)
+                                {
+                                    let size_bounds = size_slot.to_bounds(origin);
+                                    if size_bounds.size.width > px(0.0) {
+                                        window.paint_layer(size_bounds, |window| {
+                                            let text_w = line_width(size_line);
+                                            let text_x = size_bounds.origin.x
+                                                + size_bounds.size.width
+                                                - px(text_w);
+                                            let text_y =
+                                                origin.y + px(text_origin_y(row_slot.y, zoom));
+                                            let _ = size_line.paint(
+                                                point(text_x, text_y),
+                                                px(row_slot.h),
+                                                TextAlign::Left,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }
 
-                        // 7. Aligned metadata: Date (Principle 4 & 7: Clipped and degraded)
-                        if let (Some(date_slot), Some(date_line)) =
-                            (row.layout.date_slot, &row.date_line)
-                        {
-                            let date_bounds = date_slot.to_bounds(origin);
-                            if date_bounds.size.width > px(0.0) {
-                                window.paint_layer(date_bounds, |window| {
-                                    let text_w = line_width(date_line);
-                                    let text_x =
-                                        date_bounds.origin.x + date_bounds.size.width - px(text_w);
-                                    let text_y = origin.y + px(text_origin_y(row_slot.y, zoom));
-                                    let _ = date_line.paint(
-                                        point(text_x, text_y),
-                                        px(row_slot.h),
-                                        TextAlign::Left,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
-                        });
+                                // 7. Aligned metadata: Date (Principle 4 & 7: Clipped and degraded)
+                                if let (Some(date_slot), Some(date_line)) =
+                                    (row.layout.date_slot, &row.date_line)
+                                {
+                                    let date_bounds = date_slot.to_bounds(origin);
+                                    if date_bounds.size.width > px(0.0) {
+                                        window.paint_layer(date_bounds, |window| {
+                                            let text_w = line_width(date_line);
+                                            let text_x = date_bounds.origin.x
+                                                + date_bounds.size.width
+                                                - px(text_w);
+                                            let text_y =
+                                                origin.y + px(text_origin_y(row_slot.y, zoom));
+                                            let _ = date_line.paint(
+                                                point(text_x, text_y),
+                                                px(row_slot.h),
+                                                TextAlign::Left,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }
+                            },
+                        );
                     },
                 );
             });

@@ -808,17 +808,18 @@ fn atlas_launcher_content(
             );
             #[cfg(not(any(windows, target_os = "linux")))]
             let (label_key, setting_id, active) = ("settings_win_e", "win-e", false);
-            s.child(atlas_launcher_row(
+            s.child(atlas_launcher_row_with_toggle(
                 app.clone(),
                 popover.clone(),
                 "atlas-launcher-default-fm",
                 AtlasIcon::Folder,
                 rust_i18n::t!(label_key).to_string(),
-                active.then(|| rust_i18n::t!("sp_active").to_string()),
+                None,
                 false,
                 false,
                 Some(Action::ToggleSetting(setting_id)),
                 None,
+                Some(active),
                 colors,
             ))
         })
@@ -926,6 +927,37 @@ fn atlas_launcher_row(
     shortcut: Option<gpui::Keystroke>,
     colors: MenuColors,
 ) -> gpui::AnyElement {
+    atlas_launcher_row_with_toggle(
+        app,
+        popover,
+        id,
+        glyph,
+        label,
+        detail,
+        selected,
+        opens_profiles,
+        action,
+        shortcut,
+        None,
+        colors,
+    )
+}
+
+/// Same as [`atlas_launcher_row`] with an optional trailing switch (`Some(on)`).
+fn atlas_launcher_row_with_toggle(
+    app: WeakEntity<AtlasApp>,
+    popover: Entity<PopoverState>,
+    id: &'static str,
+    glyph: AtlasIcon,
+    label: String,
+    detail: Option<String>,
+    selected: bool,
+    opens_profiles: bool,
+    action: Option<Action>,
+    shortcut: Option<gpui::Keystroke>,
+    toggle: Option<bool>,
+    colors: MenuColors,
+) -> gpui::AnyElement {
     let MenuColors {
         fg,
         muted,
@@ -969,6 +1001,27 @@ fn atlas_launcher_row(
         .when(!selected, |s| s.hover(move |h| h.bg(hover)))
         .child(label_col)
         .when_some(shortcut, |s, shortcut| s.child(Kbd::new(shortcut)))
+        .when_some(toggle, |s, on| {
+            s.child(
+                div()
+                    .relative()
+                    .w(crate::ui::rem_px(30.))
+                    .h(crate::ui::rem_px(18.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if on { accent } else { fg.opacity(0.18) })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(crate::ui::rem_px(2.))
+                            .left(crate::ui::rem_px(if on { 14.0 } else { 2.0 }))
+                            .size(crate::ui::rem_px(14.))
+                            .rounded_full()
+                            .bg(if on { accent_fg } else { gpui::white() })
+                            .shadow_sm(),
+                    ),
+            )
+        })
         .when(opens_profiles, |s| {
             s.child(icon(
                 AtlasIcon::CaretRight,
@@ -1860,7 +1913,7 @@ fn sidebar_drop_zone(
                 .child(
                     div()
                         .flex_none()
-                        .child(duotone_icon(AtlasIcon::TrayArrowDown, 13.0, muted)),
+                        .child(duotone_icon(AtlasIcon::TrayArrowDown, 18.0, muted)),
                 )
                 .child(
                     div()

@@ -755,15 +755,13 @@ impl TabState {
             let selection = self.selection.clone();
             mutate(self);
 
-            let unique_wanted: std::collections::HashSet<&std::path::Path> =
-                old_by_idx.values().map(std::path::PathBuf::as_path).collect();
+            let unique_wanted: std::collections::HashSet<&std::path::Path> = old_by_idx
+                .values()
+                .map(std::path::PathBuf::as_path)
+                .collect();
             let all_have_file_name = unique_wanted.iter().all(|p| p.file_name().is_some());
-            let wanted_names: std::collections::HashSet<&std::ffi::OsStr> = if all_have_file_name
-            {
-                unique_wanted
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .collect()
+            let wanted_names: std::collections::HashSet<&std::ffi::OsStr> = if all_have_file_name {
+                unique_wanted.iter().filter_map(|p| p.file_name()).collect()
             } else {
                 std::collections::HashSet::new()
             };
@@ -789,7 +787,11 @@ impl TabState {
             };
             let cursor = selection.keyboard_cursor.and_then(exact);
             self.selection = SelectionState {
-                selected: selection.selected.iter().filter_map(|&idx| exact(idx)).collect(),
+                selected: selection
+                    .selected
+                    .iter()
+                    .filter_map(|&idx| exact(idx))
+                    .collect(),
                 keyboard_cursor: cursor,
                 selection_anchor: selection.selection_anchor.and_then(exact).or(cursor),
                 last_clicked_index: selection.last_clicked_index.and_then(exact).or(cursor),

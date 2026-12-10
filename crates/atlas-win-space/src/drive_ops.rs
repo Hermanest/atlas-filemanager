@@ -16,8 +16,8 @@ use windows_sys::Win32::System::Ioctl::{
     IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_MEDIA_REMOVAL, IOCTL_STORAGE_QUERY_PROPERTY,
     PREVENT_MEDIA_REMOVAL, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
 };
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_REMOTE: u32 = 4;
@@ -93,7 +93,9 @@ fn query_is_usb_bus(letter: char) -> bool {
             null_mut(),
         )
     };
-    ok != 0 && returned as usize >= size_of::<STORAGE_DEVICE_DESCRIPTOR>() && desc.BusType == BUS_TYPE_USB
+    ok != 0
+        && returned as usize >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()
+        && desc.BusType == BUS_TYPE_USB
 }
 
 /// Inspect a Windows drive root (e.g. `E:\`) and report whether it supports
@@ -127,8 +129,8 @@ pub fn drive_capabilities(root: &Path) -> DriveCapabilities {
 
 /// Safely lock, dismount, and eject a removable or USB volume.
 pub fn eject_drive(root: &Path) -> Result<(), String> {
-    let letter = drive_letter_from_root(root)
-        .ok_or_else(|| "Not a valid drive letter.".to_string())?;
+    let letter =
+        drive_letter_from_root(root).ok_or_else(|| "Not a valid drive letter.".to_string())?;
     if is_system_drive(letter) {
         return Err("Cannot eject the Windows system drive.".to_string());
     }
@@ -147,7 +149,9 @@ pub fn eject_drive(root: &Path) -> Result<(), String> {
     };
     if handle == INVALID_HANDLE_VALUE {
         let err = unsafe { GetLastError() };
-        return Err(format!("Could not open drive {letter}: (Win32 error {err})."));
+        return Err(format!(
+            "Could not open drive {letter}: (Win32 error {err})."
+        ));
     }
     let handle = super::Handle(handle);
 
@@ -193,7 +197,9 @@ pub fn eject_drive(root: &Path) -> Result<(), String> {
     };
     if dismounted == 0 {
         let err = unsafe { GetLastError() };
-        return Err(format!("Failed to dismount drive {letter}: (Win32 error {err})."));
+        return Err(format!(
+            "Failed to dismount drive {letter}: (Win32 error {err})."
+        ));
     }
 
     let allow_removal = PREVENT_MEDIA_REMOVAL {
@@ -254,8 +260,8 @@ fn invoke_shell_eject_verb(letter: char) -> bool {
 /// Open the native Windows Format Drive dialog (`SHFormatDrive`) for `root` on
 /// a background thread so the modal dialog never blocks the UI loop.
 pub fn format_drive(owner_hwnd: isize, root: &Path) -> Result<(), String> {
-    let letter = drive_letter_from_root(root)
-        .ok_or_else(|| "Not a valid drive letter.".to_string())?;
+    let letter =
+        drive_letter_from_root(root).ok_or_else(|| "Not a valid drive letter.".to_string())?;
     if is_system_drive(letter) {
         return Err("Cannot format the Windows system drive.".to_string());
     }
@@ -268,7 +274,8 @@ pub fn format_drive(owner_hwnd: isize, root: &Path) -> Result<(), String> {
             if module == 0 {
                 return;
             }
-            if let Some(proc) = unsafe { GetProcAddress(module, c"SHFormatDrive".as_ptr().cast()) } {
+            if let Some(proc) = unsafe { GetProcAddress(module, c"SHFormatDrive".as_ptr().cast()) }
+            {
                 let func: unsafe extern "system" fn(isize, u32, u32, u32) -> u32 =
                     unsafe { std::mem::transmute(proc) };
                 let _ = unsafe { func(owner_hwnd, drive_index, SHFMT_ID_DEFAULT, 0) };

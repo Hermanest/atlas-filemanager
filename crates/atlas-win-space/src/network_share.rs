@@ -7,10 +7,10 @@ use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_ACCOUNT_DISABLED, ERROR_ACCOUNT_LOCKED_OUT,
         ERROR_ACCOUNT_RESTRICTION, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME, ERROR_BAD_USERNAME,
-        ERROR_HOST_UNREACHABLE, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE,
-        ERROR_MORE_DATA, ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_MORE_ITEMS,
-        ERROR_NO_NETWORK, ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST,
-        ERROR_SEM_TIMEOUT, ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, HANDLE, NO_ERROR,
+        ERROR_HOST_UNREACHABLE, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE, ERROR_MORE_DATA,
+        ERROR_NETNAME_DELETED, ERROR_NETWORK_UNREACHABLE, ERROR_NO_MORE_ITEMS, ERROR_NO_NETWORK,
+        ERROR_NO_NET_OR_BAD_PATH, ERROR_PASSWORD_EXPIRED, ERROR_REM_NOT_LIST, ERROR_SEM_TIMEOUT,
+        ERROR_SESSION_CREDENTIAL_CONFLICT, FILETIME, HANDLE, NO_ERROR,
     },
     NetworkManagement::WNet::{
         WNetAddConnection2W, WNetCancelConnection2W, WNetCloseEnum, WNetEnumResourceW,
@@ -45,12 +45,20 @@ pub struct ShareError {
 impl ShareError {
     fn from_code(code: u32) -> Self {
         let kind = match code {
-            ERROR_BAD_NETPATH | ERROR_REM_NOT_LIST | ERROR_NO_NET_OR_BAD_PATH
-            | ERROR_SEM_TIMEOUT | ERROR_NETNAME_DELETED | ERROR_NETWORK_UNREACHABLE
+            ERROR_BAD_NETPATH
+            | ERROR_REM_NOT_LIST
+            | ERROR_NO_NET_OR_BAD_PATH
+            | ERROR_SEM_TIMEOUT
+            | ERROR_NETNAME_DELETED
+            | ERROR_NETWORK_UNREACHABLE
             | ERROR_HOST_UNREACHABLE => ShareErrorKind::Unreachable,
             ERROR_BAD_NET_NAME => ShareErrorKind::NoSuchShare,
-            ERROR_LOGON_FAILURE | ERROR_INVALID_PASSWORD | ERROR_BAD_USERNAME
-            | ERROR_ACCOUNT_RESTRICTION | ERROR_PASSWORD_EXPIRED | ERROR_ACCOUNT_DISABLED
+            ERROR_LOGON_FAILURE
+            | ERROR_INVALID_PASSWORD
+            | ERROR_BAD_USERNAME
+            | ERROR_ACCOUNT_RESTRICTION
+            | ERROR_PASSWORD_EXPIRED
+            | ERROR_ACCOUNT_DISABLED
             | ERROR_ACCOUNT_LOCKED_OUT => ShareErrorKind::SignIn,
             ERROR_ACCESS_DENIED => ShareErrorKind::AccessDenied,
             ERROR_SESSION_CREDENTIAL_CONFLICT => ShareErrorKind::OtherAccount,
@@ -74,7 +82,12 @@ pub struct Connected {
 /// Open `path` (`\\server\share`) with `user`/`password`, or with the current
 /// Windows sign-in when `user` is empty. Blocks until Windows answers, which
 /// can take tens of seconds for an unreachable server: call off the UI thread.
-pub fn connect(path: &str, server: &str, user: &str, password: &str) -> Result<Connected, ShareError> {
+pub fn connect(
+    path: &str,
+    server: &str,
+    user: &str,
+    password: &str,
+) -> Result<Connected, ShareError> {
     let mut remote = wide(path);
     let mut provider = smb_provider();
     let resource = NETRESOURCEW {
@@ -172,12 +185,7 @@ pub fn list_server_shares(server: &str) -> Vec<String> {
         let mut count = u32::MAX;
         let mut buf_size = (buf.len() * 8) as u32;
         let rc = unsafe {
-            WNetEnumResourceW(
-                handle,
-                &mut count,
-                buf.as_mut_ptr().cast(),
-                &mut buf_size,
-            )
+            WNetEnumResourceW(handle, &mut count, buf.as_mut_ptr().cast(), &mut buf_size)
         };
         if rc == NO_ERROR || rc == ERROR_MORE_DATA {
             let items = unsafe {
@@ -297,9 +305,14 @@ mod tests {
             .err()
             .expect("share must not exist");
         assert_eq!(error.kind, ShareErrorKind::NoSuchShare, "{}", error.message);
-        let error = connect(r"\\atlas-no-such-host.invalid\media", "atlas-no-such-host.invalid", "", "")
-            .err()
-            .expect("server must not exist");
+        let error = connect(
+            r"\\atlas-no-such-host.invalid\media",
+            "atlas-no-such-host.invalid",
+            "",
+            "",
+        )
+        .err()
+        .expect("server must not exist");
         assert_eq!(error.kind, ShareErrorKind::Unreachable, "{}", error.message);
     }
 }

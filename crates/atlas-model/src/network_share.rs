@@ -45,7 +45,9 @@ impl NetworkShare {
 pub enum ShareParseError {
     Empty,
     /// Only a server was given; Windows opens shares, not servers.
-    MissingShare { server: String },
+    MissingShare {
+        server: String,
+    },
     /// A drive letter or local path rather than a network location.
     NotNetwork,
 }
@@ -89,7 +91,10 @@ pub fn parse_share_path(input: &str) -> Result<String, ShareParseError> {
 
 /// Server name of a `\\server\share` path.
 pub fn server_of(path: &str) -> &str {
-    path.trim_start_matches('\\').split('\\').next().unwrap_or_default()
+    path.trim_start_matches('\\')
+        .split('\\')
+        .next()
+        .unwrap_or_default()
 }
 
 /// Default display name: the last folder of the path (`media` for `\\nas\media`).
@@ -113,7 +118,11 @@ mod tests {
             r"\\?\UNC\nas\media",
             "\"\\\\nas\\media\"",
         ] {
-            assert_eq!(parse_share_path(input).as_deref(), Ok(r"\\nas\media"), "{input}");
+            assert_eq!(
+                parse_share_path(input).as_deref(),
+                Ok(r"\\nas\media"),
+                "{input}"
+            );
         }
         assert_eq!(
             parse_share_path(r"\\192.168.1.20\photos\2024").as_deref(),

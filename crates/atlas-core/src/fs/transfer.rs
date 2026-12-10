@@ -533,7 +533,9 @@ fn parallel_copy_workers(source: &Path, destination: &Path) -> usize {
 /// Schedule big files (>= 8 MiB) first descending so long copies start early,
 /// then interleave smaller files round-robin across destination parent folders
 /// so worker threads do not contend on the same NTFS directory lock.
-fn order_files_for_parallel_copy(mut files: Vec<(PathBuf, PathBuf, u64)>) -> Vec<(PathBuf, PathBuf, u64)> {
+fn order_files_for_parallel_copy(
+    mut files: Vec<(PathBuf, PathBuf, u64)>,
+) -> Vec<(PathBuf, PathBuf, u64)> {
     let mut big = Vec::new();
     let mut by_parent: std::collections::HashMap<PathBuf, Vec<(PathBuf, PathBuf, u64)>> =
         std::collections::HashMap::new();
@@ -542,11 +544,7 @@ fn order_files_for_parallel_copy(mut files: Vec<(PathBuf, PathBuf, u64)>) -> Vec
         if item.2 >= NATIVE_SMALL_FILE_MAX {
             big.push(item);
         } else {
-            let parent = item
-                .1
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default();
+            let parent = item.1.parent().map(Path::to_path_buf).unwrap_or_default();
             if !by_parent.contains_key(&parent) {
                 parent_order.push(parent.clone());
             }
@@ -554,7 +552,8 @@ fn order_files_for_parallel_copy(mut files: Vec<(PathBuf, PathBuf, u64)>) -> Vec
         }
     }
     big.sort_unstable_by(|a, b| b.2.cmp(&a.2));
-    let mut ordered = Vec::with_capacity(big.len() + by_parent.values().map(Vec::len).sum::<usize>());
+    let mut ordered =
+        Vec::with_capacity(big.len() + by_parent.values().map(Vec::len).sum::<usize>());
     ordered.extend(big);
 
     let mut queues: Vec<std::collections::VecDeque<(PathBuf, PathBuf, u64)>> = parent_order

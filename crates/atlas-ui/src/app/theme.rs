@@ -318,8 +318,9 @@ impl App {
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         // Solid themes may still use a translucent canvas (e.g. Atlas Ember's
         // sidebar/preview): blur the desktop behind it, keep the cards opaque.
-        let needs_translucent_solid =
-            !x11_opaque_only && !wants_backdrop && Theme::global(cx).colors.background.alpha < 0.999;
+        let needs_translucent_solid = !x11_opaque_only
+            && !wants_backdrop
+            && Theme::global(cx).colors.background.alpha < 0.999;
         // Apply the final OS backdrop in a single call (never Opaque -> Blurred)
         // so DWM composition does not flash on startup or theme reload.
         window.set_background_appearance(
@@ -806,7 +807,10 @@ mod gpui_ce_tests {
         let orange = gpui::Hsla::parse_hex("#F97316").unwrap();
         let orange_hue = orange.hue.into_positive_degrees();
 
-        for mode in [gpui_component::ThemeMode::Light, gpui_component::ThemeMode::Dark] {
+        for mode in [
+            gpui_component::ThemeMode::Light,
+            gpui_component::ThemeMode::Dark,
+        ] {
             let mut colors = gpui_component::ThemeColor::default();
             apply_accent_override(&mut colors, mode, orange);
             assert!((colors.accent.hue.into_positive_degrees() - orange_hue).abs() < 1.0);

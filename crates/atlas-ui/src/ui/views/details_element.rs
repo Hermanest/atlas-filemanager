@@ -843,192 +843,204 @@ impl Element for DetailsBodyElement {
                         window.with_element_opacity(
                             crate::ui::views::rename::item_content_opacity(false, row.is_hidden),
                             |window| {
-                        let icon_bounds = Bounds {
-                            origin: point(
-                                origin_x + px(row_pad_x),
-                                y + px((row_h - row_icon_size) * 0.5),
-                            ),
-                            size: size(px(row_icon_size), px(row_icon_size)),
-                        };
-                        if sel && prepaint.show_checkboxes {
-                            let icon_center_x =
-                                f32::from(origin_x) + row_pad_x + row_icon_size * 0.5;
-                            let icon_center_y = f32::from(y) + row_h * 0.5;
-                            selection_checkbox::paint_animated(
-                                window,
-                                cx,
-                                point(px(icon_center_x), px(icon_center_y)),
-                                15.0 * zoom_scale,
-                                row.selected_at,
-                            );
-                        } else {
-                            if let Some(tex) = &row.icon_tex {
-                                let _ = window.paint_image(
-                                    icon_bounds,
-                                    icon_bounds,
-                                    Corners::default(),
-                                    tex.clone(),
-                                    0,
-                                    false,
-                                );
-                            } else if let Some(path) = row.fallback_icon_path {
-                                let _ = window.paint_svg(
-                                    icon_bounds,
-                                    SharedString::from(path),
-                                    None,
-                                    Default::default(),
-                                    muted,
-                                    cx,
-                                );
-                            }
-                            if row.is_symlink {
-                                crate::ui::views::rename::paint_symlink_badge(
-                                    window,
-                                    cx,
-                                    icon_bounds,
-                                    if sel { accent } else { floating_bg },
-                                    if sel { accent_fg } else { fg },
-                                );
-                            }
-                        }
-
-                        // 3. Name text
-                        if paint_names {
-                            let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
-                            let name_x = origin_x + px(prepaint.layout.name_x);
-                            let name_color = if sel { accent_fg } else { fg };
-                            if let Some(edit) = batch_edit {
-                                super::batch_row::paint_row_edit(
-                                    &edit,
-                                    window,
-                                    cx,
-                                    &self.font,
-                                    self.font_size,
-                                    Bounds {
-                                        origin: point(name_x, y),
-                                        size: size(px(name_width), px(row_h)),
-                                    },
-                                    text_y,
-                                    row_h,
-                                    zoom_scale,
-                                    fg,
-                                    danger,
-                                );
-                            } else {
-                                if row.text.name_s.width() > px(name_width) {
-                                    truncated_names += 1;
-                                }
-                                let _ = row.text.name_s.paint_mono_truncated(
-                                    point(name_x, text_y),
-                                    px(row_h),
-                                    px(name_width),
-                                    &prepaint.ellipsis,
-                                    name_color,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-
-                        // 4. Meta text
-                        if prepaint.content_lod.paints_metadata() {
-                            let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
-                            let base_meta_color = if sel { accent_fg } else { muted };
-
-                            let metas = row
-                                .text
-                                .meta_cols
-                                .iter()
-                                .filter(|m| self.dragging != Some(m.column))
-                                .chain(
-                                    row.text
-                                        .meta_cols
-                                        .iter()
-                                        .filter(|m| self.dragging == Some(m.column)),
-                                );
-                            for meta in metas {
-                                let Some(layout_col) = prepaint
-                                    .layout
-                                    .columns
-                                    .iter()
-                                    .find(|col| col.column == meta.column)
-                                else {
-                                    continue;
+                                let icon_bounds = Bounds {
+                                    origin: point(
+                                        origin_x + px(row_pad_x),
+                                        y + px((row_h - row_icon_size) * 0.5),
+                                    ),
+                                    size: size(px(row_icon_size), px(row_icon_size)),
                                 };
-                                if layout_col.x >= f32::from(bounds.size.width) {
-                                    continue;
-                                }
-                                let col_x = origin_x + px(layout_col.x);
-                                let mut col_w = layout_col.w;
-                                let remaining_w =
-                                    (f32::from(bounds.size.width) - layout_col.x).max(0.0);
-                                col_w = col_w.min(remaining_w);
-                                let padding = cell_pad.min(col_w);
-                                let available_width = (col_w - padding).max(0.0);
-                                let text_x = col_x + px(padding);
-                                let is_dragging = self.dragging == Some(meta.column);
-                                if is_dragging {
-                                    let cell = Bounds {
-                                        origin: point(col_x, y),
-                                        size: size(px(col_w), px(row_h)),
-                                    };
-                                    if self.colors.glass {
-                                        if !row.selected {
-                                            window.paint_quad(gpui::fill(cell, fg.opacity(0.05)));
-                                        }
-                                    } else {
-                                        window.paint_quad(gpui::fill(
-                                            cell,
-                                            if row.selected { accent } else { floating_bg },
-                                        ));
-                                        if !row.selected {
-                                            window
-                                                .paint_quad(gpui::fill(cell, accent.opacity(0.08)));
-                                        }
-                                    }
-                                }
-                                if meta.column == DetailsColumn::Size && prepaint.folder_size > 0 {
-                                    if let Some(bytes) = row.size.filter(|size| *size > 0) {
-                                        let fraction = (bytes as f64 / prepaint.folder_size as f64)
-                                            .clamp(0.0, 1.0)
-                                            as f32;
-                                        let bar_width =
-                                            (available_width * fraction).min(available_width);
-                                        window.paint_quad(gpui::fill(
-                                            Bounds {
-                                                origin: point(
-                                                    text_x,
-                                                    y + px(row_h - 4.0 * zoom_scale),
-                                                ),
-                                                size: size(px(bar_width), px(2.0 * zoom_scale)),
-                                            },
-                                            if row.selected {
-                                                accent_fg.opacity(0.4)
-                                            } else {
-                                                accent.opacity(0.32)
-                                            },
-                                        ));
-                                    }
-                                }
-                                if meta.line.width() > px(available_width) {
-                                    truncated_meta += 1;
-                                }
-                                if available_width > 15.0 * zoom_scale {
-                                    painted_meta_cells += 1;
-                                    let meta_color = base_meta_color;
-                                    let _ = meta.line.paint_mono_truncated(
-                                        point(text_x, text_y),
-                                        px(row_h),
-                                        px(available_width),
-                                        &prepaint.ellipsis,
-                                        meta_color,
+                                if sel && prepaint.show_checkboxes {
+                                    let icon_center_x =
+                                        f32::from(origin_x) + row_pad_x + row_icon_size * 0.5;
+                                    let icon_center_y = f32::from(y) + row_h * 0.5;
+                                    selection_checkbox::paint_animated(
                                         window,
                                         cx,
+                                        point(px(icon_center_x), px(icon_center_y)),
+                                        15.0 * zoom_scale,
+                                        row.selected_at,
                                     );
+                                } else {
+                                    if let Some(tex) = &row.icon_tex {
+                                        let _ = window.paint_image(
+                                            icon_bounds,
+                                            icon_bounds,
+                                            Corners::default(),
+                                            tex.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    } else if let Some(path) = row.fallback_icon_path {
+                                        let _ = window.paint_svg(
+                                            icon_bounds,
+                                            SharedString::from(path),
+                                            None,
+                                            Default::default(),
+                                            muted,
+                                            cx,
+                                        );
+                                    }
+                                    if row.is_symlink {
+                                        crate::ui::views::rename::paint_symlink_badge(
+                                            window,
+                                            cx,
+                                            icon_bounds,
+                                            if sel { accent } else { floating_bg },
+                                            if sel { accent_fg } else { fg },
+                                        );
+                                    }
                                 }
-                            }
-                        }
-                        });
+
+                                // 3. Name text
+                                if paint_names {
+                                    let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
+                                    let name_x = origin_x + px(prepaint.layout.name_x);
+                                    let name_color = if sel { accent_fg } else { fg };
+                                    if let Some(edit) = batch_edit {
+                                        super::batch_row::paint_row_edit(
+                                            &edit,
+                                            window,
+                                            cx,
+                                            &self.font,
+                                            self.font_size,
+                                            Bounds {
+                                                origin: point(name_x, y),
+                                                size: size(px(name_width), px(row_h)),
+                                            },
+                                            text_y,
+                                            row_h,
+                                            zoom_scale,
+                                            fg,
+                                            danger,
+                                        );
+                                    } else {
+                                        if row.text.name_s.width() > px(name_width) {
+                                            truncated_names += 1;
+                                        }
+                                        let _ = row.text.name_s.paint_mono_truncated(
+                                            point(name_x, text_y),
+                                            px(row_h),
+                                            px(name_width),
+                                            &prepaint.ellipsis,
+                                            name_color,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+
+                                // 4. Meta text
+                                if prepaint.content_lod.paints_metadata() {
+                                    let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
+                                    let base_meta_color = if sel { accent_fg } else { muted };
+
+                                    let metas = row
+                                        .text
+                                        .meta_cols
+                                        .iter()
+                                        .filter(|m| self.dragging != Some(m.column))
+                                        .chain(
+                                            row.text
+                                                .meta_cols
+                                                .iter()
+                                                .filter(|m| self.dragging == Some(m.column)),
+                                        );
+                                    for meta in metas {
+                                        let Some(layout_col) = prepaint
+                                            .layout
+                                            .columns
+                                            .iter()
+                                            .find(|col| col.column == meta.column)
+                                        else {
+                                            continue;
+                                        };
+                                        if layout_col.x >= f32::from(bounds.size.width) {
+                                            continue;
+                                        }
+                                        let col_x = origin_x + px(layout_col.x);
+                                        let mut col_w = layout_col.w;
+                                        let remaining_w =
+                                            (f32::from(bounds.size.width) - layout_col.x).max(0.0);
+                                        col_w = col_w.min(remaining_w);
+                                        let padding = cell_pad.min(col_w);
+                                        let available_width = (col_w - padding).max(0.0);
+                                        let text_x = col_x + px(padding);
+                                        let is_dragging = self.dragging == Some(meta.column);
+                                        if is_dragging {
+                                            let cell = Bounds {
+                                                origin: point(col_x, y),
+                                                size: size(px(col_w), px(row_h)),
+                                            };
+                                            if self.colors.glass {
+                                                if !row.selected {
+                                                    window.paint_quad(gpui::fill(
+                                                        cell,
+                                                        fg.opacity(0.05),
+                                                    ));
+                                                }
+                                            } else {
+                                                window.paint_quad(gpui::fill(
+                                                    cell,
+                                                    if row.selected { accent } else { floating_bg },
+                                                ));
+                                                if !row.selected {
+                                                    window.paint_quad(gpui::fill(
+                                                        cell,
+                                                        accent.opacity(0.08),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        if meta.column == DetailsColumn::Size
+                                            && prepaint.folder_size > 0
+                                        {
+                                            if let Some(bytes) = row.size.filter(|size| *size > 0) {
+                                                let fraction = (bytes as f64
+                                                    / prepaint.folder_size as f64)
+                                                    .clamp(0.0, 1.0)
+                                                    as f32;
+                                                let bar_width = (available_width * fraction)
+                                                    .min(available_width);
+                                                window.paint_quad(gpui::fill(
+                                                    Bounds {
+                                                        origin: point(
+                                                            text_x,
+                                                            y + px(row_h - 4.0 * zoom_scale),
+                                                        ),
+                                                        size: size(
+                                                            px(bar_width),
+                                                            px(2.0 * zoom_scale),
+                                                        ),
+                                                    },
+                                                    if row.selected {
+                                                        accent_fg.opacity(0.4)
+                                                    } else {
+                                                        accent.opacity(0.32)
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                        if meta.line.width() > px(available_width) {
+                                            truncated_meta += 1;
+                                        }
+                                        if available_width > 15.0 * zoom_scale {
+                                            painted_meta_cells += 1;
+                                            let meta_color = base_meta_color;
+                                            let _ = meta.line.paint_mono_truncated(
+                                                point(text_x, text_y),
+                                                px(row_h),
+                                                px(available_width),
+                                                &prepaint.ellipsis,
+                                                meta_color,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                }
+                            },
+                        );
                     });
                 });
             }

@@ -5,6 +5,25 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- Dropbox can be added as a cloud remote (browser sign-in, like Google Drive and OneDrive).
+- The Win+E / default file manager entry in the Atlas menu is now a switch, like in the settings palette.
+
+### Changed
+
+- Sidebar icons use the Phosphor duotone style everywhere, including Windows themes, and the drop zone icon is larger.
+
+### Fixed
+
+- Opening a folder no longer selects its first entry; going up or back selects the folder you came from.
+- Custom icon themes apply immediately in every open pane and new windows, without a manual refresh.
+- The image preview zoom controls no longer disappear while you hover them.
+- Linux: drag hover frames and the drag badge line up with the pointer under client-side decorations.
+- Update checks ignore SemVer build metadata when comparing versions.
+
 ## [0.1.10] - 2026-12-05
 
 ### Fixed

@@ -101,7 +101,10 @@ fn scan_ws_discovery(timeout: Duration) -> Vec<DiscoveredHost> {
 /// original hostname casing (e.g. `http://WORKSTATION-PC:5357/...` -> `WORKSTATION-PC`).
 fn extract_xaddr_host(token: &str) -> Option<String> {
     let parsed = url::Url::parse(token).ok()?;
-    let lower_host = parsed.host_str()?.trim_matches(['[', ']']).trim_end_matches('.');
+    let lower_host = parsed
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.');
     if lower_host.is_empty() {
         return None;
     }
@@ -163,9 +166,7 @@ pub fn parse_wsd_probe_match(xml: &str, sender: IpAddr) -> Vec<DiscoveredHost> {
             .iter()
             .find(|h| h.parse::<IpAddr>().is_err())
             .cloned();
-        let ip_from_xaddrs = xaddrs_hosts
-            .iter()
-            .find_map(|h| h.parse::<IpAddr>().ok());
+        let ip_from_xaddrs = xaddrs_hosts.iter().find_map(|h| h.parse::<IpAddr>().ok());
         let chosen_ip = ip_from_xaddrs.unwrap_or(sender);
         if chosen_ip.is_loopback() {
             continue;
@@ -417,9 +418,7 @@ pub fn parse_mdns_response(packet: &[u8], sender: IpAddr) -> Vec<DiscoveredHost>
 
         let host = match resolved_ip {
             Some(IpAddr::V4(v4)) => v4.to_string(),
-            _ => target_host
-                .clone()
-                .unwrap_or_else(|| sender.to_string()),
+            _ => target_host.clone().unwrap_or_else(|| sender.to_string()),
         };
         if host.is_empty() || host == "127.0.0.1" || host == "::1" {
             continue;
@@ -515,11 +514,7 @@ pub fn parse_avahi_browse_output(stdout: &str) -> Vec<DiscoveredHost> {
             continue;
         };
         let address = fields[7].trim();
-        if address.is_empty()
-            || address
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        {
+        if address.is_empty() || address.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
             continue;
         }
         let raw_name = unescape_avahi_field(fields[3].trim());
@@ -555,9 +550,7 @@ pub fn merge_discovered_hosts(hosts: Vec<DiscoveredHost>) -> Vec<DiscoveredHost>
         let host_key = item.host.trim().to_ascii_lowercase();
         if host_key.is_empty()
             || host_key == "localhost"
-            || host_key
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+            || host_key.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
         {
             continue;
         }
@@ -570,7 +563,11 @@ pub fn merge_discovered_hosts(hosts: Vec<DiscoveredHost>) -> Vec<DiscoveredHost>
                 existing.name = item.name;
             }
             for svc in item.services {
-                if !existing.services.iter().any(|s| s.eq_ignore_ascii_case(&svc)) {
+                if !existing
+                    .services
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&svc))
+                {
                     existing.services.push(svc);
                 }
             }
@@ -642,8 +639,8 @@ mod tests {
         // Offset 12: "_smb._tcp.local."
         let service_off = pkt.len() as u16;
         pkt.extend_from_slice(&[
-            4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a',
-            b'l', 0,
+            4, b'_', b's', b'm', b'b', 4, b'_', b't', b'c', b'p', 5, b'l', b'o', b'c', b'a', b'l',
+            0,
         ]);
         // PTR RR header: type=12, class=1, ttl=120
         pkt.extend_from_slice(&[0, 12, 0, 1, 0, 0, 0, 120]);

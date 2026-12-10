@@ -602,9 +602,7 @@ impl App {
             .and_then(|p| p.parent())
             .map(|p0| paths.iter().all(|p| p.parent() == Some(p0)))
             .unwrap_or(false)
-            || (cfg!(windows)
-                && paths.len() == 1
-                && atlas_core::cleanup::is_drive_root(&paths[0]));
+            || (cfg!(windows) && paths.len() == 1 && atlas_core::cleanup::is_drive_root(&paths[0]));
 
         let is_recycle_bin = self
             .state
@@ -844,8 +842,11 @@ impl App {
                             }
                         }
                         for (special_id, title, anchor_y) in reopen_flyouts {
-                            let resolved = special_id
-                                .or_else(|| title.as_deref().and_then(|t| submenu_id_by_title(&m.native, t)));
+                            let resolved = special_id.or_else(|| {
+                                title
+                                    .as_deref()
+                                    .and_then(|t| submenu_id_by_title(&m.native, t))
+                            });
                             if let Some(sub) = resolved {
                                 m.flyouts.push(FlyoutLevel {
                                     id: sub,
@@ -968,7 +969,8 @@ impl App {
             atlas_items = items;
         }
         if !state.background && !is_recycle_bin && !drive_root {
-            let single_dir = state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
+            let single_dir =
+                state.paths.len() == 1 && self.path_is_dir_nonblocking(&state.paths[0]);
             if !single_dir {
                 atlas_items.retain(|(cmd, _)| !matches!(cmd, AtlasCmd::Paste));
             }
@@ -987,8 +989,7 @@ impl App {
             } else if !in_archive
                 && !state.paths.is_empty()
                 && state.paths.iter().all(|p| {
-                    !self.path_is_dir_nonblocking(p)
-                        && atlas_core::fs::archive::is_archive_path(p)
+                    !self.path_is_dir_nonblocking(p) && atlas_core::fs::archive::is_archive_path(p)
                 })
             {
                 // Place extraction actions right below Open on archive files.
@@ -1181,10 +1182,7 @@ impl App {
                         depth: 0,
                     });
                 }
-                cand_titles.push(format!(
-                    "{tags_label} {}",
-                    rust_i18n::t!("ctx_new_tag")
-                ));
+                cand_titles.push(format!("{tags_label} {}", rust_i18n::t!("ctx_new_tag")));
                 cands.push(CtxRow::TagCreate { depth: 0 });
             }
             if state.background {
@@ -1884,8 +1882,7 @@ impl App {
                     continue;
                 }
                 let sub_ink = self.build_menu_ink(&sub_rows, &menu_paths, true);
-                let sub_content_h =
-                    (sub_rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
+                let sub_content_h = (sub_rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
                 let sub_w = (264.0 * zoom).min((ww - 16.0).max(120.0));
                 let sub_max_h = MAX_H.min((wh - 24.0).max(160.0));
                 let sub_h = (sub_content_h + 2.0 * zoom).min(sub_max_h);
@@ -1942,10 +1939,7 @@ impl App {
                                 .as_ref()
                                 .and_then(|m| m.flyouts.get(level_idx))
                                 .map_or(0.0, |f| f.scroll_top);
-                            if let Some(m) = this
-                                .ctx_menu
-                                .as_mut()
-                                .filter(|m| m.menu_id == menu_id)
+                            if let Some(m) = this.ctx_menu.as_mut().filter(|m| m.menu_id == menu_id)
                             {
                                 if let Some(f) = m.flyouts.get_mut(level_idx) {
                                     if f.selected != Some(ordinal) {
@@ -1969,7 +1963,12 @@ impl App {
                                         .get(level_idx + 1)
                                         .is_some_and(|f| f.id == nested_id)
                                 });
-                                this.open_ctx_flyout(level_idx + 1, nested_id, child_anchor_y, false);
+                                this.open_ctx_flyout(
+                                    level_idx + 1,
+                                    nested_id,
+                                    child_anchor_y,
+                                    false,
+                                );
                                 if !was_open {
                                     changed = true;
                                 }
@@ -1991,11 +1990,7 @@ impl App {
                     move |index: usize, window: &mut Window, cx: &mut gpui::App| {
                         let row_top_rel = sub_act_tops.get(index).copied().unwrap_or(0.0);
                         sub_act_view.update(cx, |this, cx| {
-                            if this
-                                .ctx_menu
-                                .as_ref()
-                                .is_some_and(|m| m.menu_id == menu_id)
-                            {
+                            if this.ctx_menu.as_ref().is_some_and(|m| m.menu_id == menu_id) {
                                 if let Some(row) = sub_snapshot.get(index) {
                                     let cur_scroll = this
                                         .ctx_menu
@@ -2056,7 +2051,8 @@ impl App {
                                 .filter(|m| m.menu_id == menu_id)
                                 .and_then(|m| m.flyouts.get_mut(level_idx))
                             {
-                                f.scroll_top = (f.scroll_top - dy).clamp_lenient(0.0, sub_max_scroll);
+                                f.scroll_top =
+                                    (f.scroll_top - dy).clamp_lenient(0.0, sub_max_scroll);
                                 cx.notify();
                             }
                         });
@@ -2248,7 +2244,9 @@ impl App {
                             m.scroll_to_selected = true;
                             m.flyouts.clear();
                         } else if let Some(f) = m.flyouts.get_mut(active_level - 1) {
-                            let next = f.selected.map_or(count - 1, |cur| (cur + count - 1) % count);
+                            let next = f
+                                .selected
+                                .map_or(count - 1, |cur| (cur + count - 1) % count);
                             f.selected = Some(next);
                             m.flyouts.truncate(active_level);
                         }
@@ -2276,9 +2274,7 @@ impl App {
                             if active_level == 0 {
                                 f32::from(m.anchor.y) + 44.0
                             } else {
-                                m.flyouts
-                                    .get(active_level - 1)
-                                    .map_or(80.0, |f| f.anchor_y)
+                                m.flyouts.get(active_level - 1).map_or(80.0, |f| f.anchor_y)
                             }
                         });
                         self.open_ctx_flyout(active_level, *id, anchor_y, true);
@@ -2315,9 +2311,7 @@ impl App {
                         if active_level == 0 {
                             f32::from(m.anchor.y) + 44.0
                         } else {
-                            m.flyouts
-                                .get(active_level - 1)
-                                .map_or(80.0, |f| f.anchor_y)
+                            m.flyouts.get(active_level - 1).map_or(80.0, |f| f.anchor_y)
                         }
                     });
                     self.activate_ctx_row_at(&row, active_level, anchor_y, window, cx);
@@ -2563,9 +2557,9 @@ impl App {
                     cx.spawn(async move |this, cx| {
                         let res = cx
                             .background_executor()
-                            .spawn(async move {
-                                atlas_win_space::drive_ops::eject_drive(&drive_path)
-                            })
+                            .spawn(
+                                async move { atlas_win_space::drive_ops::eject_drive(&drive_path) },
+                            )
                             .await;
                         let _ = this.update(cx, |app, cx| {
                             match res {
@@ -3174,15 +3168,14 @@ fn native_new_submenu(item: &UiNativeItem) -> bool {
         return true;
     }
     let label = item.title.replace('&', "").trim().to_lowercase();
-    matches!(label.as_str(), "new" | "nuevo" | "neu" | "nouveau" | "nuovo" | "novo")
+    matches!(
+        label.as_str(),
+        "new" | "nuevo" | "neu" | "nouveau" | "nuovo" | "novo"
+    )
 }
 
 /// Append one level of native items as compact rows (submenus open as side flyouts).
-fn push_native_level(
-    items: &[UiNativeItem],
-    active_flyout: Option<u32>,
-    out: &mut Vec<CtxRow>,
-) {
+fn push_native_level(items: &[UiNativeItem], active_flyout: Option<u32>, out: &mut Vec<CtxRow>) {
     for it in items {
         match &it.kind {
             UiItemKind::Separator => out.push(CtxRow::Separator),

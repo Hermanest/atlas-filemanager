@@ -180,12 +180,10 @@ mod windows_impl {
         let path_str = current_exe.to_string_lossy();
         let bin_path_arg = format!("\"{path_str}\"");
 
-        let already_exists = ServiceManager::local_computer(
-            None::<&str>,
-            ServiceManagerAccess::CONNECT,
-        )
-        .and_then(|manager| manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
-        .ok();
+        let already_exists =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+                .and_then(|manager| manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
+                .ok();
 
         if let Some(service) = already_exists {
             let _ = std::process::Command::new("sc.exe")
@@ -413,7 +411,9 @@ mod windows_impl {
                 let mut volumes = state.volumes.write().unwrap_or_else(|e| e.into_inner());
                 for (letter, index) in volumes.iter_mut() {
                     match replay_mapped(*letter, index) {
-                        Err(CheckpointError::JournalChanged | CheckpointError::JournalTruncated) => {
+                        Err(
+                            CheckpointError::JournalChanged | CheckpointError::JournalTruncated,
+                        ) => {
                             needs_mft_rebuild.push(*letter);
                         }
                         Err(CheckpointError::Io(error)) => {
@@ -554,7 +554,9 @@ mod windows_impl {
                     }
                     match replay_folder_sizes(letter, entry) {
                         Ok(()) => {}
-                        Err(CheckpointError::JournalChanged | CheckpointError::JournalTruncated) => {
+                        Err(
+                            CheckpointError::JournalChanged | CheckpointError::JournalTruncated,
+                        ) => {
                             rebuild_letters.push(letter);
                         }
                         Err(CheckpointError::Io(_)) => {}
@@ -587,11 +589,8 @@ mod windows_impl {
         }
         let before = ntfs::query_journal(letter)?;
         let started = Instant::now();
-        let mft = atlas_win_space::mft_space::scan(
-            &root,
-            || !stop.load(Ordering::Acquire),
-            |_, _| {},
-        )?;
+        let mft =
+            atlas_win_space::mft_space::scan(&root, || !stop.load(Ordering::Acquire), |_, _| {})?;
         let root_id = mft
             .records
             .iter()
@@ -652,9 +651,7 @@ mod windows_impl {
             if let Some(root_handle) = folder_sizes::VolumeRootHandle::open(letter) {
                 for (file_ref, parent_ref) in dirty_files {
                     if let Some(size) = root_handle.file_size_by_id(file_ref) {
-                        entry
-                            .ledger
-                            .apply_file_upsert(file_ref, parent_ref, size);
+                        entry.ledger.apply_file_upsert(file_ref, parent_ref, size);
                     }
                 }
             }
@@ -675,10 +672,7 @@ mod windows_impl {
     }
 
     fn query_folder_sizes(state: &State, paths: &[PathBuf]) -> Vec<Option<u64>> {
-        let map = state
-            .folder_sizes
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let map = state.folder_sizes.read().unwrap_or_else(|e| e.into_inner());
         if map.is_empty() {
             return vec![None; paths.len()];
         }
@@ -1988,10 +1982,8 @@ mod windows_impl {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "atlas-search-crawl-{}-{stamp}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("atlas-search-crawl-{}-{stamp}", std::process::id()));
             fs::create_dir_all(root.join("developer").join("egui-app")).unwrap();
             fs::write(
                 root.join("developer").join("egui-app").join("Cargo.toml"),

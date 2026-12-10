@@ -238,7 +238,10 @@ pub fn win_e_enabled() -> io::Result<bool> {
     if is_owned {
         // Upgrade path for installations that enabled Win+E before `shell\open\command`
         // was also overridden alongside `shell\opennewwindow\command`.
-        let open_owned = match (Key::open(TARGET_OPEN, false)?, Key::open(BACKUP_OPEN, false)?) {
+        let open_owned = match (
+            Key::open(TARGET_OPEN, false)?,
+            Key::open(BACKUP_OPEN, false)?,
+        ) {
             (Some(t), Some(b)) => owned(&t, &b).unwrap_or(false),
             _ => false,
         };
