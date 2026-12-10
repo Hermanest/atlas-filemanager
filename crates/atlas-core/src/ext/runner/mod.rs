@@ -18,16 +18,24 @@ pub(crate) use office::delimited_bytes;
 /// Native document readers are also the fallback when optional providers are disabled.
 pub(crate) fn native_document_preview(path: &Path) -> atlas_model::preview_cache::PreviewResult {
     let mut tools = HashMap::new();
-    if path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb"))
-    {
+    if img::is_layered_image(path) {
         if let Some(magick) = super::registry::binary_path("magick") {
             tools.insert("magick".into(), magick);
         }
     }
-    office::builtin_document_preview(path, &tools)
+    document_preview(path, &tools)
+}
+
+/// Layered images go to ImageMagick; everything else to the office readers.
+fn document_preview(
+    path: &Path,
+    tools: &HashMap<String, PathBuf>,
+) -> atlas_model::preview_cache::PreviewResult {
+    if img::is_layered_image(path) {
+        img::layered_image_preview(path, tools)
+    } else {
+        office::builtin_document_preview(path, tools)
+    }
 }
 
 use std::collections::{HashMap, HashSet};
@@ -87,7 +95,7 @@ pub fn run_preview(
 ) {
     rt.spawn_blocking(move || {
         let result = if cmd.ext_id == "document-previews" {
-            office::builtin_document_preview(&path, &cmd.tools)
+            document_preview(&path, &cmd.tools)
         } else {
             ext_preview::run_declarative_preview(&cmd, &path)
         };

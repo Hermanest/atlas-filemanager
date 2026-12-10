@@ -25,13 +25,6 @@ pub(crate) fn builtin_document_preview(
             Some(tool) => crate::fs::preview::preview_pdf_with_pdftoppm(path, tool),
             None => crate::fs::preview::preview_pdf_public(path),
         },
-        "psd" | "psb" => {
-            if let Some(tool) = tools.get("magick") {
-                super::img::run_magick_preview(path, tool)
-            } else {
-                PreviewResult::Error("Preview unavailable: ImageMagick not found".into())
-            }
-        }
         _ => PreviewResult::Error(format!("No previewer for .{ext}")),
     }
 }
