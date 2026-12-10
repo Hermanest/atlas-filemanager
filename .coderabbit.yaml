@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!vendor/**"
+    - "!referencias/**"
+    - "!refs/**"
+    - "!**/locales/**"
+    - "!**/*.lock"
+  path_instructions:
+    - path: "crates/atlas-ui/**"
+      instructions: "GPUI UI code. Watch for work in render paths, cache invalidation (pane views repaint only via pane signals) and Windows/Linux parity."
+    - path: "crates/atlas-core/**"
+      instructions: "Core fs/cloud logic. Watch for blocking calls on the UI thread, error handling and cross-platform paths."

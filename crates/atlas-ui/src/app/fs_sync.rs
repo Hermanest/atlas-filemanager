@@ -415,7 +415,13 @@ impl App {
             .state
             .tab_states
             .get(&tile)
-            .map(|ts| ts.miller.columns.iter().map(|c| c.location.clone()).collect())
+            .map(|ts| {
+                ts.miller
+                    .columns
+                    .iter()
+                    .map(|c| c.location.clone())
+                    .collect()
+            })
             .unwrap_or_default();
 
         let (child_to_load, keep_scroll_through, after_locations) = {
@@ -1176,11 +1182,7 @@ impl App {
     /// Extract whole archive file(s) (`zip`, `tar.*`, `7z`, `rar`) according to `mode`.
     /// Runs on the blocking pool with tracked progress, cancellation, path
     /// sanitization, zip-bomb limits, and non-destructive collision renaming.
-    pub(crate) fn extract_archives(
-        &mut self,
-        archives: Vec<PathBuf>,
-        mode: ArchiveExtractMode,
-    ) {
+    pub(crate) fn extract_archives(&mut self, archives: Vec<PathBuf>, mode: ArchiveExtractMode) {
         if archives.is_empty() {
             return;
         }
@@ -1202,10 +1204,10 @@ impl App {
                 affected = self.affected_tabs_for_path(dest);
             }
         }
-        let (op_id, cancel) = self
-            .state
-            .ops
-            .start_op_labeled(archives.len(), rust_i18n::t!("fs_sync_extracting").to_string());
+        let (op_id, cancel) = self.state.ops.start_op_labeled(
+            archives.len(),
+            rust_i18n::t!("fs_sync_extracting").to_string(),
+        );
         let tx = self.tx.clone();
         self.rt.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || {
@@ -1582,10 +1584,8 @@ mod archive_extract_tests {
 
     #[test]
     fn extract_archives_supports_here_subfolder_and_explicit_directory() {
-        let root = std::env::temp_dir().join(format!(
-            "atlas-archive-extract-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("atlas-archive-extract-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let src = root.join("src");
         let work = root.join("work");

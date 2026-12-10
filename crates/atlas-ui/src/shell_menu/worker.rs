@@ -374,13 +374,7 @@ unsafe fn acquire_background_context_menu(
 ) -> windows::core::Result<IContextMenu> {
     let dir_wide = to_wide(dir.as_os_str());
     let mut dir_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-    SHParseDisplayName(
-        PCWSTR(dir_wide.as_ptr()),
-        None,
-        &mut dir_pidl,
-        0,
-        None,
-    )?;
+    SHParseDisplayName(PCWSTR(dir_wide.as_ptr()), None, &mut dir_pidl, 0, None)?;
     let folder_res: windows::core::Result<IShellFolder> =
         SHBindToObject(None, dir_pidl, None::<&IBindCtx>);
     CoTaskMemFree(Some(dir_pidl as *const c_void));
@@ -397,13 +391,7 @@ unsafe fn acquire_drive_context_menu(
 ) -> windows::core::Result<IContextMenu> {
     let root_wide = to_wide(drive_root.as_os_str());
     let mut full_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-    SHParseDisplayName(
-        PCWSTR(root_wide.as_ptr()),
-        None,
-        &mut full_pidl,
-        0,
-        None,
-    )?;
+    SHParseDisplayName(PCWSTR(root_wide.as_ptr()), None, &mut full_pidl, 0, None)?;
     let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     let parent_res: windows::core::Result<IShellFolder> =
         SHBindToParent(full_pidl, Some(&mut child_pidl));
@@ -562,11 +550,9 @@ unsafe fn invoke(hwnd: HWND, id: u64, item_id: u32, screen_pt: (i32, i32)) -> Re
         hwnd,
         lpVerb: windows::core::PCSTR(verb as *const u8),
         lpVerbW: windows::core::PCWSTR(verb as *const u16),
-        lpDirectory: dir_ansi
-            .as_ref()
-            .map_or(windows::core::PCSTR::null(), |s| {
-                windows::core::PCSTR(s.as_ptr() as *const u8)
-            }),
+        lpDirectory: dir_ansi.as_ref().map_or(windows::core::PCSTR::null(), |s| {
+            windows::core::PCSTR(s.as_ptr() as *const u8)
+        }),
         lpDirectoryW: dir_wide
             .as_ref()
             .map_or(windows::core::PCWSTR::null(), |w| PCWSTR(w.as_ptr())),

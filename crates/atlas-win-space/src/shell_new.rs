@@ -172,16 +172,16 @@ fn parse_shell_new_key(
     // Check payload kind in Windows Explorer precedence: FileName > Data > NullFile.
     let kind =
         if let Some(file_name) = query_string_value(key, "FileName").filter(|s| !s.is_empty()) {
-        let resolved = resolve_template_file(&file_name)?;
-        ShellNewKind::TemplateFile(resolved)
-    } else if let Some(bytes) = query_data_bytes(key, "Data") {
-        ShellNewKind::Data(bytes)
-    } else if value_exists(key, "NullFile") {
-        ShellNewKind::NullFile
-    } else {
-        // Command-only or handler-only entries are skipped.
-        return None;
-    };
+            let resolved = resolve_template_file(&file_name)?;
+            ShellNewKind::TemplateFile(resolved)
+        } else if let Some(bytes) = query_data_bytes(key, "Data") {
+            ShellNewKind::Data(bytes)
+        } else if value_exists(key, "NullFile") {
+            ShellNewKind::NullFile
+        } else {
+            // Command-only or handler-only entries are skipped.
+            return None;
+        };
 
     // Resolve friendly display name: ShellNew\ItemName -> ProgID\FriendlyTypeName -> ProgID default.
     let label = query_string_value(key, "ItemName")
@@ -286,45 +286,25 @@ pub fn create_from_template(dir: &Path, template: &ShellNewTemplate) -> io::Resu
 
     let mut target = dir.join(format!("{base}{ext}"));
     let mut n = 2u32;
-    loop {
-        if !target.exists() {
-            if let Err(err) = create_template_file(&target, template) {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    // The destination appeared after the existence check; choose
-                    // another name and retry (no-overwrite contract preserved).
-                    n += 1;
-                    target = dir.join(format!("{base} ({n}){ext}"));
-                    continue;
-                }
-                return Err(err);
-            }
-            return Ok(target);
-        }
+    while target.exists() {
         target = dir.join(format!("{base} ({n}){ext}"));
         n += 1;
     }
-}
 
-/// Create `template` at `target` exclusively (never truncating or overwriting an
-/// existing file) and copy through the resulting file handle.
-fn create_template_file(target: &Path, template: &ShellNewTemplate) -> io::Result<()> {
     match &template.kind {
         ShellNewKind::NullFile => {
-            std::fs::File::create_new(target)?;
+            std::fs::File::create_new(&target)?;
         }
         ShellNewKind::Data(bytes) => {
             use std::io::Write as _;
-            let mut f = std::fs::File::create_new(target)?;
+            let mut f = std::fs::File::create_new(&target)?;
             f.write_all(bytes)?;
         }
         ShellNewKind::TemplateFile(src) => {
-            use std::io::Write as _;
-            let mut f = std::fs::File::create_new(target)?;
-            let mut src_file = std::fs::File::open(src)?;
-            std::io::copy(&mut src_file, &mut f)?;
+            std::fs::copy(src, &target)?;
         }
     }
-    Ok(())
+    Ok(target)
 }
 
 fn sanitize_filename(name: &str) -> String {

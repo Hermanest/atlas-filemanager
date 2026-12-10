@@ -655,7 +655,11 @@ fn execute_delete_batch_sta(
 
     let mut flags = FOF_NOCONFIRMMKDIR;
     if recycle {
-        flags |= FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING;
+        flags |= FOF_ALLOWUNDO
+            | FOFX_ADDUNDORECORD
+            | FOFX_RECYCLEONDELETE
+            | FOF_NOCONFIRMATION
+            | FOF_WANTNUKEWARNING;
     } else {
         flags |= FOF_NOCONFIRMATION;
     }
@@ -720,13 +724,9 @@ fn execute_delete_batch_sta(
 
     if !queued.is_empty() {
         let perform_res = unsafe { operation_api.PerformOperations() };
-        let aborted = unsafe { operation_api.GetAnyOperationsAborted() }
-            .is_ok_and(|b| b.as_bool());
+        let aborted = unsafe { operation_api.GetAnyOperationsAborted() }.is_ok_and(|b| b.as_bool());
         for (path, state) in queued {
-            let item_hr = state
-                .lock()
-                .ok()
-                .and_then(|s| s.failure.or(s.result));
+            let item_hr = state.lock().ok().and_then(|s| s.failure.or(s.result));
             match item_hr {
                 Some(hr) if hr.is_ok() && hr != COPYENGINE_S_USER_IGNORED => {
                     completed.push(path);

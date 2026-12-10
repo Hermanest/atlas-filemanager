@@ -895,8 +895,7 @@ impl Element for GridDgElement {
 
                                 let badge_bounds = match &cell.icon {
                                     FileIcon::PreviewTexture(tex) => {
-                                        let visual_thumb =
-                                            (cell.visual_w * 0.9).min(icon_slot.h);
+                                        let visual_thumb = (cell.visual_w * 0.9).min(icon_slot.h);
                                         window.with_element_opacity(
                                             Some(cell.texture_opacity),
                                             |window| {
@@ -1261,9 +1260,7 @@ impl App {
         let content_h = if rows == 0 && bands.is_empty() {
             0.0
         } else {
-            grid_pad_px * 2.0
-                + rows as f32 * pitch_y
-                - grid_gap_px
+            grid_pad_px * 2.0 + rows as f32 * pitch_y - grid_gap_px
                 + bands.total()
                 + crate::ui::chrome::FLOATING_CHROME_BOTTOM_CLEARANCE * zoom_scale
         };

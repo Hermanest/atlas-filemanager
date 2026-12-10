@@ -14,8 +14,7 @@ use windows_sys::Win32::{
     },
     NetworkManagement::WNet::{
         WNetAddConnection2W, WNetCancelConnection2W, WNetCloseEnum, WNetEnumResourceW,
-        WNetGetProviderNameW, WNetOpenEnumW, NETRESOURCEW, RESOURCETYPE_DISK,
-        RESOURCEUSAGE_CONTAINER, RESOURCE_GLOBALNET,
+        WNetGetProviderNameW, WNetOpenEnumW, NETRESOURCEW, RESOURCETYPE_DISK, RESOURCE_GLOBALNET,
     },
     Security::Credentials::{
         CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_ENTERPRISE, CRED_TYPE_DOMAIN_PASSWORD,
@@ -158,7 +157,7 @@ pub fn list_server_shares(server: &str) -> Vec<String> {
         dwScope: RESOURCE_GLOBALNET,
         dwType: RESOURCETYPE_DISK,
         dwDisplayType: RESOURCEDISPLAYTYPE_SERVER,
-        dwUsage: RESOURCEUSAGE_CONTAINER,
+        dwUsage: 0,
         lpLocalName: ptr::null_mut(),
         lpRemoteName: remote.as_mut_ptr(),
         lpComment: ptr::null_mut(),
@@ -188,44 +187,31 @@ pub fn list_server_shares(server: &str) -> Vec<String> {
         let rc = unsafe {
             WNetEnumResourceW(handle, &mut count, buf.as_mut_ptr().cast(), &mut buf_size)
         };
-        match rc {
-            ERROR_NO_MORE_ITEMS => break,
-            NO_ERROR => {
-                // `count` is only valid on success; decode only a batch whose
-                // count fits the buffer.
-                let max_items = (buf.len() * 8) / std::mem::size_of::<NETRESOURCEW>();
-                if count as usize > max_items {
-                    break;
+        if rc == NO_ERROR || rc == ERROR_MORE_DATA {
+            let items = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize)
+            };
+            for item in items {
+                if item.lpRemoteName.is_null() {
+                    continue;
                 }
-                let items = unsafe {
-                    std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize)
-                };
-                for item in items {
-                    if item.lpRemoteName.is_null() {
-                        continue;
-                    }
-                    let mut len = 0usize;
-                    while unsafe { *item.lpRemoteName.add(len) } != 0 {
-                        len += 1;
-                    }
-                    let raw = unsafe { std::slice::from_raw_parts(item.lpRemoteName, len) };
-                    let path = String::from_utf16_lossy(raw);
-                    if !path.is_empty() && !path.ends_with('$') {
-                        shares.push(path);
-                    }
+                let mut len = 0usize;
+                while unsafe { *item.lpRemoteName.add(len) } != 0 {
+                    len += 1;
+                }
+                let raw = unsafe { std::slice::from_raw_parts(item.lpRemoteName, len) };
+                let path = String::from_utf16_lossy(raw);
+                if !path.is_empty() && !path.ends_with('$') {
+                    shares.push(path);
                 }
             }
-            ERROR_MORE_DATA => {
-                // `count` is not valid on this error; `buf_size` reports the
-                // required buffer size in bytes. Grow the buffer and retry.
-                if buf_size as usize <= buf.len() * 8 {
-                    // The buffer cannot grow; stop instead of looping forever.
-                    break;
-                }
-                buf = vec![0u64; (buf_size as usize + 7) / 8];
-                continue;
+            if rc == NO_ERROR {
+                break;
             }
-            _ => break,
+        } else if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        } else {
+            break;
         }
     }
     unsafe { WNetCloseEnum(handle) };
@@ -325,8 +311,8 @@ mod tests {
             "",
             "",
         )
-            .err()
-            .expect("server must not exist");
+        .err()
+        .expect("server must not exist");
         assert_eq!(error.kind, ShareErrorKind::Unreachable, "{}", error.message);
     }
 }

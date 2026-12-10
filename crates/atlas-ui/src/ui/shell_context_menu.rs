@@ -1962,7 +1962,7 @@ impl App {
                         .map(|(i, _)| i)
                 });
                 if flyout.scroll_to_selected {
-                    let next_scroll = sub_selected_idx.and_then(|index| {
+                    let next_scroll = sub_selected_idx.map(|index| {
                         let row_top = sub_row_tops.get(index).copied().unwrap_or(0.0);
                         let row_bottom = row_top + sub_ink[index].height(zoom);
                         let viewport = (sub_h - 2.0 * zoom).max(1.0);

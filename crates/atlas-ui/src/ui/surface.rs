@@ -348,7 +348,9 @@ pub(crate) fn paint_theme_icon(
         size: size(px(sz), px(sz)),
     };
 
-    let use_fluent = windows_theme && kind.has_windows_glyph();
+    // Prefer the bundled duotone SVG; Fluent glyphs are outline-only.
+    let has_duotone = kind.duotone_path() != kind.path();
+    let use_fluent = windows_theme && kind.has_windows_glyph() && !has_duotone;
     if use_fluent {
         let glyph = windows_icon_glyph(kind);
         let font = fluent_icons_font();
@@ -393,7 +395,9 @@ pub(crate) fn paint_theme_icon_duotone(
         size: size(px(sz), px(sz)),
     };
 
-    let use_fluent = windows_theme && kind.has_windows_glyph();
+    // Prefer the bundled duotone SVG; Fluent glyphs are outline-only.
+    let has_duotone = kind.duotone_path() != kind.path();
+    let use_fluent = windows_theme && kind.has_windows_glyph() && !has_duotone;
     if use_fluent {
         let glyph = windows_icon_glyph(kind);
         let font = fluent_icons_font();

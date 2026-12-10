@@ -16,12 +16,13 @@ pub enum AddRemoteKind {
     Smb,
     GoogleDrive,
     OneDrive,
+    Dropbox,
 }
 
 impl AddRemoteKind {
     /// OAuth kinds need no host/credentials — the dialog hides those fields.
     pub const fn is_oauth(&self) -> bool {
-        matches!(self, Self::GoogleDrive | Self::OneDrive)
+        matches!(self, Self::GoogleDrive | Self::OneDrive | Self::Dropbox)
     }
 }
 
