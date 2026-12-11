@@ -13,6 +13,7 @@
 //! require it. All callers outside `dnd/windows/` are 100% safe.
 #![allow(unsafe_code)]
 
+mod archiver_drop;
 pub mod clipboard_formats;
 pub mod data_object;
 mod drop_description;

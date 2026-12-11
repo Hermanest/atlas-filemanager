@@ -505,7 +505,10 @@ impl IDropTarget_Impl for AtlasDropTarget_Impl {
             if !virt.is_empty() {
                 virt
             } else {
-                read_cf_hdrop(data_obj)
+                // Archivers delete what they extracted once Drop returns (#86).
+                let temp = std::env::temp_dir();
+                super::archiver_drop::sweep_stale(&temp);
+                super::archiver_drop::hold(read_cf_hdrop(data_obj), &temp)
             }
         };
 
