@@ -288,6 +288,8 @@ pub struct App {
         std::cell::RefCell<std::collections::HashMap<atlas_model::pane::TabId, GridFlipState>>,
     >,
     pub(crate) details_hover: Option<(TileId, usize)>,
+    /// Column-view row under the pointer: (pane, column, row).
+    pub(crate) miller_hover: Option<(TileId, usize, usize)>,
     pub(crate) miller_column_bounds: HashMap<(TileId, usize), gpui::Bounds<gpui::Pixels>>,
     /// User-chosen Miller column widths per (pane, column index), in zoom-independent px.
     pub(crate) miller_col_widths: HashMap<(TileId, usize), f32>,

@@ -919,6 +919,7 @@ impl App {
             file_surface_shapes: Default::default(),
             list_hit: HashMap::new(),
             list_hover: None,
+            miller_hover: None,
             grid_flip_states: std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())),
 
             details_hover: None,
