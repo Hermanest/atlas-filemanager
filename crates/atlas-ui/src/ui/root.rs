@@ -18,10 +18,7 @@ use atlas_model::pane::TabId;
 use atlas_model::settings::ViewMode;
 use gpui::prelude::*;
 use gpui::ColorExt as _;
-use gpui::{
-    div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection, SharedString,
-    Window,
-};
+use gpui::{div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection, Window};
 use gpui_component::{h_flex, v_flex, ActiveTheme};
 use std::path::PathBuf;
 
@@ -59,18 +56,8 @@ impl Render for DraggedCloudFiles {
 }
 
 impl Render for DraggedFiles {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.paths.len();
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().accent)
-            .text_color(cx.theme().accent_foreground)
-            .child(SharedString::from(rust_i18n::t!(
-                "root_elements",
-                count = n
-            )))
     }
 }
 
