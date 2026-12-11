@@ -48,7 +48,7 @@ fingerprint=${fingerprint^^}
 if $dry_run; then
   echo "Distribution: $id; manager: $manager; architecture: x86_64"
   echo "Repository: $repository_url"
-  echo "Verify the pinned GPG key, add the signed $manager repository, then install atlas-filemanager."
+  echo "Verify the pinned GPG key, add the signed $manager repository, then install atlas-filemanager from it."
   echo 'Future updates use the same package manager. No system changes made.'
   exit 0
 fi
@@ -76,6 +76,10 @@ gpg --batch --homedir "$scratch/gnupg" --armor --export "$fingerprint" > "$scrat
 # the distribution's unrelated ATLAS math library. Remove only those old files.
 "${privileged[@]}" rm -f /etc/apt/sources.list.d/atlas.sources /etc/apt/keyrings/atlas.gpg   /etc/yum.repos.d/atlas.repo /etc/zypp/repos.d/atlas.repo /etc/atlas/atlas-signing-key.asc
 
+# The package was renamed from "atlas", which collides with the ATLAS math
+# library some distributions ship, to "atlas-filemanager". Releases published
+# before the rename still carry the old name, so each manager below asks the
+# Atlas repository which name it serves and installs that, from that repository.
 case "$manager" in
   apt)
     gpg --batch --homedir "$scratch/gnupg" --dearmor --output "$scratch/atlas-filemanager.gpg" "$scratch/trusted.asc"
@@ -89,8 +93,26 @@ Architectures: amd64
 Signed-By: /etc/apt/keyrings/atlas-filemanager.gpg
 EOF
     "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.sources" /etc/apt/sources.list.d/atlas-filemanager.sources
+    # Like dnf's priority=50: the Atlas repository wins for these two names, on
+    # later upgrades too, while every other package keeps its usual source.
+    host=${repository_url#https://}
+    cat > "$scratch/atlas-filemanager.pref" <<EOF
+Package: atlas atlas-filemanager
+Pin: origin "${host%%[:/]*}"
+Pin-Priority: 990
+EOF
+    "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.pref" /etc/apt/preferences.d/atlas-filemanager.pref
     "${privileged[@]}" apt-get update
-    "${privileged[@]}" apt-get install -y atlas-filemanager ;;
+    # Pin the exact version the Atlas repository lists, so another source's
+    # "atlas" can never be the candidate; dependencies still come from the distro.
+    package=
+    for name in atlas-filemanager atlas; do
+      version=$(apt-cache madison "$name" 2>/dev/null |
+        awk -F'|' -v repo="$repository_url/apt " 'index($3, repo) {gsub(/ /, "", $2); print $2; exit}')
+      [[ -n $version ]] && { package="$name=$version"; break; }
+    done
+    [[ -n $package ]] || fail 'The Atlas repository lists no package. Try again later.'
+    "${privileged[@]}" apt-get install -y "$package" ;;
   dnf|zypper)
     "${privileged[@]}" install -Dm644 "$scratch/trusted.asc" /etc/atlas-filemanager/atlas-signing-key.asc
     cat > "$scratch/atlas-filemanager.repo" <<EOF
@@ -105,11 +127,22 @@ gpgkey=file:///etc/atlas-filemanager/atlas-signing-key.asc
 EOF
     if [[ $manager == dnf ]]; then
       "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.repo" /etc/yum.repos.d/atlas-filemanager.repo
-      "${privileged[@]}" dnf install -y atlas-filemanager
+      # Install the exact build the Atlas repository lists, so the distro's
+      # own "atlas" can never be picked instead.
+      package=
+      for name in atlas-filemanager atlas; do
+        package=$("${privileged[@]}" dnf -y -q repoquery --repo=atlas-filemanager --latest-limit=1 "$name" 2>/dev/null | head -n1) || true
+        [[ -n $package ]] && break
+      done
+      [[ -n $package ]] || fail 'The Atlas repository lists no package. Try again later.'
+      "${privileged[@]}" dnf install -y "$package"
     else
       "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.repo" /etc/zypp/repos.d/atlas-filemanager.repo
       "${privileged[@]}" zypper --gpg-auto-import-keys refresh atlas-filemanager
-      "${privileged[@]}" zypper --non-interactive install --from atlas-filemanager atlas-filemanager
+      package=atlas-filemanager
+      "${privileged[@]}" zypper --non-interactive search --repo atlas-filemanager --match-exact "$package" >/dev/null 2>&1 ||
+        package=atlas
+      "${privileged[@]}" zypper --non-interactive install --from atlas-filemanager "$package"
     fi ;;
   pacman)
     command -v pacman-key >/dev/null || fail 'pacman-key is required.'
@@ -124,7 +157,10 @@ EOF
     if ! grep -Eq '^Include[[:space:]]*=[[:space:]]*/etc/pacman.d/atlas.conf[[:space:]]*$' /etc/pacman.conf; then
       printf '\nInclude = /etc/pacman.d/atlas.conf\n' | "${privileged[@]}" tee -a /etc/pacman.conf >/dev/null
     fi
-    # Arch does not support partial upgrades.
-    "${privileged[@]}" pacman -Syu --needed atlas-filemanager ;;
+    "${privileged[@]}" pacman -Sy
+    package=atlas-filemanager
+    pacman -Sl atlas 2>/dev/null | awk '{print $2}' | grep -qx "$package" || package=atlas
+    # Arch does not support partial upgrades: the install upgrades the system too.
+    "${privileged[@]}" pacman -Syu --needed "atlas/$package" ;;
 esac
 echo 'Atlas installed. Future updates come through your native package manager.'
