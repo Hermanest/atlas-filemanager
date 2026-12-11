@@ -1,7 +1,8 @@
 //! Folder preview "ring": the real thumbnails (images, videos) of a folder's
 //! files orbiting on a carousel. Drag it sideways to turn it: the ring tracks the movement directly, and on
 //! release it carries the throw's momentum and settles on a card, so one always
-//! sits in front. Hovering without dragging only leans the ring a little.
+//! sits in front. Hovering leans the ring toward the pointer, and near either
+//! edge keeps it turning that way: cards flow in from the side the pointer is on.
 //!
 //! The ring owns its animation state in its own `Entity`: `request_animation_frame`
 //! notifies the view being painted, so a per-frame spin only re-renders this
@@ -60,6 +61,16 @@ const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 /// Natural rate (1/s) of the hover lean's critically damped spring: it starts
 /// and stops smoothly instead of jumping toward the pointer.
 const LEAN_RATE: f32 = 9.;
+/// Pointer offset from the centre (as a fraction of half the width) where hover
+/// turning starts; inside it the ring only leans.
+const DRIFT_DEAD_ZONE: f32 = 0.65;
+/// Hover turning speed, in cards per second, with the pointer on the very edge.
+const DRIFT_SPEED: f32 = 3.;
+/// After a drag, hover turning waits until the ring has covered this much of
+/// the way to the card it settles on.
+const DRIFT_AFTER_THROW: f32 = 0.95;
+/// Rate (1/s) at which hover turning eases toward its speed.
+const DRIFT_RATE: f32 = 6.;
 /// Cards in a full turn. Fewer spread around the whole ring; more keep this
 /// spacing and the ring pages through them.
 const SLOTS: usize = 7;
@@ -114,6 +125,11 @@ pub(crate) struct DirRing {
     /// Pointer offset in `[-1, 1]` from the ring's centre while hovering.
     pointer: Option<f32>,
     drag: Option<Drag>,
+    /// Hover turning the ring; it settles on a card once the pointer stops it.
+    drifting: bool,
+    /// Distance (rad) a released drag had left to its card; hover turning
+    /// waits until `DRIFT_AFTER_THROW` of it is covered.
+    throw_left: Option<f32>,
     bounds: Option<Bounds<Pixels>>,
     last_frame: Option<Instant>,
 }
@@ -132,6 +148,8 @@ impl DirRing {
             unit: 1.,
             pointer: None,
             drag: None,
+            drifting: false,
+            throw_left: None,
             bounds: None,
             last_frame: None,
         }
@@ -145,6 +163,8 @@ impl DirRing {
             self.velocity = 0.;
             self.rest = 0.;
             self.drag = None;
+            self.drifting = false;
+            self.throw_left = None;
         }
         self.source = Box::new(source);
     }
@@ -179,6 +199,19 @@ impl DirRing {
         self.pointer = Some(((x - center) / half).clamp(-1., 1.));
     }
 
+    /// Speed (rad/s) to turn the ring at while the pointer hovers near an edge.
+    fn drift_speed(&self) -> Option<f32> {
+        let x = self.pointer.filter(|_| self.drag.is_none())?;
+        let t = ((x.abs() - DRIFT_DEAD_ZONE) / (1. - DRIFT_DEAD_ZONE)).clamp(0., 1.);
+        if t <= 0. {
+            return None;
+        }
+
+        // Pointer on the left turns the ring so cards move left to right
+        let ease = t * t * (3. - 2. * t);
+        Some(-x.signum() * ease * DRIFT_SPEED * self.step_angle())
+    }
+
     /// Record where the ring is now, keeps only the latest `VELOCITY_WINDOW`.
     fn track(&mut self, now: Instant) {
         self.samples.push_back((now, self.angle));
@@ -208,6 +241,7 @@ impl DirRing {
 
     fn grab(&mut self, now: Instant) {
         self.velocity = 0.;
+        self.drifting = false;
         self.samples.clear();
         self.track(now);
     }
@@ -244,6 +278,7 @@ impl DirRing {
     fn end_drag(&mut self, now: Instant) {
         if self.drag.take().is_some() {
             self.release(self.tracked_velocity(now));
+            self.throw_left = Some((self.rest * self.step_angle() - self.angle).abs());
         }
     }
 
@@ -293,6 +328,29 @@ impl DirRing {
         if self.drag.is_some() {
             // The angle follows the pointer directly
             return leaning;
+        }
+
+        // Let a throw mostly land before hovering takes over
+        if let Some(left) = self.throw_left {
+            let landing = self.rest * self.step_angle();
+            if (landing - self.angle).abs() <= left * (1. - DRIFT_AFTER_THROW) {
+                self.throw_left = None;
+            }
+        }
+
+        if let Some(speed) = self.drift_speed().filter(|_| self.throw_left.is_none()) {
+            // Turn smoothly toward the hover speed
+            let ease = 1. - (-DRIFT_RATE * dt).exp();
+            self.velocity += (speed - self.velocity) * ease;
+            self.angle += self.velocity * dt;
+            self.drifting = true;
+            return true;
+        }
+
+        if self.drifting {
+            // Carry the drift's speed into settling on a card, like a throw
+            self.drifting = false;
+            self.release(self.velocity);
         }
 
         let target = self.rest * self.step_angle();
@@ -592,5 +650,83 @@ mod tests {
         }
 
         assert_eq!(ring.angle, step);
+    }
+
+    #[test]
+    fn hovering_the_left_edge_turns_the_ring_and_leaving_settles_it() {
+        struct Six;
+
+        impl RingSource for Six {
+            fn len(&self) -> usize {
+                6
+            }
+
+            fn card(&self, _: usize, _: &mut gpui::App) -> RingCardContent {
+                RingCardContent::Loading
+            }
+        }
+
+        let mut ring = DirRing::new();
+        ring.set_source(&PathBuf::from("/x"), Six);
+
+        // Near the centre it only leans
+        ring.pointer = Some(-0.2);
+        for _ in 0..60 {
+            ring.advance(1. / 60.);
+        }
+        assert_eq!(ring.angle, 0.);
+
+        // On the left edge it keeps turning, cards moving left to right
+        ring.pointer = Some(-1.);
+        for _ in 0..120 {
+            ring.advance(1. / 60.);
+        }
+        assert!(ring.angle > ring.step_angle(), "barely turned: {}", ring.angle);
+
+        // Leaving settles it on a card
+        ring.pointer = None;
+        while ring.advance(1. / 60.) {}
+        let cards = ring.angle / ring.step_angle();
+        assert!((cards - cards.round()).abs() < 1e-3, "between cards: {cards}");
+    }
+
+    #[test]
+    fn hover_turning_waits_for_a_throw_to_land() {
+        struct Six;
+
+        impl RingSource for Six {
+            fn len(&self) -> usize {
+                6
+            }
+
+            fn card(&self, _: usize, _: &mut gpui::App) -> RingCardContent {
+                RingCardContent::Loading
+            }
+        }
+
+        let mut ring = DirRing::new();
+        ring.set_source(&PathBuf::from("/x"), Six);
+        let step = ring.step_angle();
+        let t = Instant::now();
+
+        // Drag most of the way to the next card and let go with the pointer on
+        // the right edge, which on its own would turn the ring the other way
+        ring.begin_drag(0., t);
+        ring.drag_to(0.6 * step * RADIUS_X / DRAG_GAIN, t + Duration::from_millis(16));
+        ring.end_drag(t + Duration::from_millis(500));
+        ring.pointer = Some(1.);
+
+        let left = step - ring.angle;
+        let mut closest = left;
+        for _ in 0..240 {
+            ring.advance(1. / 60.);
+            if ring.drifting {
+                break;
+            }
+            closest = closest.min((step - ring.angle).abs());
+        }
+
+        assert!(ring.drifting, "never started hover turning");
+        assert!(closest <= left * (1. - DRIFT_AFTER_THROW) + 1e-4, "started early: {closest}");
     }
 }
