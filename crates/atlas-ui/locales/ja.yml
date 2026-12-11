@@ -404,6 +404,9 @@ view_list: "一覧"
 view_columns: "列"
 view_tree: "ツリー"
 ctx_view: "表示"
+ctx_sort_by: "並べ替え"
+ctx_sort_ascending: "昇順"
+ctx_sort_descending: "降順"
 view_icons_xl: "特大アイコン"
 view_icons_large: "大アイコン"
 view_icons_medium: "中アイコン"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "既定の並べ替え"
+sp_default_sort_desc: "並び順が保存されていないフォルダーに使います。「維持」は前のフォルダーの並び順を引き継ぎます。"
+sp_sort_keep: "維持"

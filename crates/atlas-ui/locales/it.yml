@@ -411,6 +411,9 @@ view_list: "Elenco"
 view_columns: "Colonne"
 view_tree: "Struttura ad albero"
 ctx_view: "Visualizza"
+ctx_sort_by: "Ordina per"
+ctx_sort_ascending: "Crescente"
+ctx_sort_descending: "Decrescente"
 view_icons_xl: "Icone molto grandi"
 view_icons_large: "Icone grandi"
 view_icons_medium: "Icone medie"
@@ -1265,3 +1268,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Ordinamento predefinito"
+sp_default_sort_desc: "Ordine per le cartelle senza uno salvato. Mantieni segue la cartella precedente."
+sp_sort_keep: "Mantieni"

@@ -411,6 +411,9 @@ view_list: "Liste"
 view_columns: "Spalten"
 view_tree: "Baum"
 ctx_view: "Ansicht"
+ctx_sort_by: "Sortieren nach"
+ctx_sort_ascending: "Aufsteigend"
+ctx_sort_descending: "Absteigend"
 view_icons_xl: "Extra große Symbole"
 view_icons_large: "Große Symbole"
 view_icons_medium: "Mittelgroße Symbole"
@@ -1265,3 +1268,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Standardsortierung"
+sp_default_sort_desc: "Reihenfolge für Ordner ohne gespeicherte. „Beibehalten“ übernimmt die des vorherigen Ordners."
+sp_sort_keep: "Beibehalten"

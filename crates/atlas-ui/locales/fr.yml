@@ -1408,3 +1408,9 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+ctx_sort_by: "Trier par"
+ctx_sort_ascending: "Croissant"
+ctx_sort_descending: "Décroissant"
+sp_default_sort: "Tri par défaut"
+sp_default_sort_desc: "Ordre des dossiers sans ordre enregistré. Conserver reprend celui du dossier précédent."
+sp_sort_keep: "Conserver"

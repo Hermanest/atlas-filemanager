@@ -404,6 +404,9 @@ view_list: "清單"
 view_columns: "欄"
 view_tree: "樹狀目錄"
 ctx_view: "檢視"
+ctx_sort_by: "排序方式"
+ctx_sort_ascending: "遞增"
+ctx_sort_descending: "遞減"
 view_icons_xl: "超大圖示"
 view_icons_large: "大圖示"
 view_icons_medium: "中圖示"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "預設排序"
+sp_default_sort_desc: "用於沒有已儲存順序的資料夾。「保持」沿用上一個資料夾的順序。"
+sp_sort_keep: "保持"

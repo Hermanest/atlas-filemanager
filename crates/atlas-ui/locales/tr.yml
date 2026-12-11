@@ -404,6 +404,9 @@ view_list: "Liste"
 view_columns: "Sütunlar"
 view_tree: "Ağaç"
 ctx_view: "Görünüm"
+ctx_sort_by: "Sırala"
+ctx_sort_ascending: "Artan"
+ctx_sort_descending: "Azalan"
 view_icons_xl: "Çok büyük simgeler"
 view_icons_large: "Büyük simgeler"
 view_icons_medium: "Orta boyutlu simgeler"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Varsayılan sıralama"
+sp_default_sort_desc: "Kayıtlı sıralaması olmayan klasörler için. Koru, önceki klasörün sıralamasını kullanır."
+sp_sort_keep: "Koru"

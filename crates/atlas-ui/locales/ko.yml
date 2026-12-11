@@ -404,6 +404,9 @@ view_list: "목록"
 view_columns: "열"
 view_tree: "트리"
 ctx_view: "보기"
+ctx_sort_by: "정렬 기준"
+ctx_sort_ascending: "오름차순"
+ctx_sort_descending: "내림차순"
 view_icons_xl: "아주 큰 아이콘"
 view_icons_large: "큰 아이콘"
 view_icons_medium: "보통 아이콘"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "기본 정렬"
+sp_default_sort_desc: "저장된 정렬이 없는 폴더에 적용됩니다. '유지'는 이전 폴더의 정렬을 따릅니다."
+sp_sort_keep: "유지"

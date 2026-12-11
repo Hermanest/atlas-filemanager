@@ -13,6 +13,7 @@ mod render;
 use crate::app::App;
 use crate::input::action::Action;
 use crate::ui::icons::AtlasIcon;
+use atlas_model::file_entry::{SortColumn, SortDir};
 use atlas_model::settings::{
     CharacterKeyAction, IconStyle, InspectorPlacement, Settings, ViewMode,
 };
@@ -530,6 +531,19 @@ const CHAR_ACTIONS: [(CharacterKeyAction, &str, &str); 3] = [
 const RECOMMENDED_THEME: &str = "Atlas Ember Glass";
 const RECOMMENDED_FONTS: [&str; 3] = ["Geist", "Segoe UI Variable", ".SystemUIFont"];
 
+/// Default sort choices (#88): keep the previous folder's order, or a fixed one.
+/// Dates and sizes start newest/largest first, as `SortBy` does.
+const DEFAULT_SORTS: [(&str, Option<(SortColumn, SortDir)>); 5] = [
+    ("sp_sort_keep", None),
+    ("column_name", Some((SortColumn::Name, SortDir::Asc))),
+    (
+        "column_modified",
+        Some((SortColumn::Modified, SortDir::Desc)),
+    ),
+    ("column_size", Some((SortColumn::Size, SortDir::Desc))),
+    ("column_type", Some((SortColumn::Extension, SortDir::Asc))),
+];
+
 /// Resize presets offered for the Actions ring (px, longest edge).
 const RING_EDGES: [u32; 5] = [800, 1280, 1920, 2560, 3840];
 /// JPEG quality presets for the Compress action.
@@ -1030,6 +1044,35 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                     }
                 },
                 default: Some(|s| VIEW_MODES.iter().position(|(mode, ..)| *mode == s.view_mode).unwrap_or(0)),
+            },
+        },
+        SettingDef {
+            id: "default-sort",
+            category: Category::Files,
+            icon: AtlasIcon::SortAscending,
+            title: "sp_default_sort",
+            desc: Some("sp_default_sort_desc"),
+            keywords: "sort orden ordenar default defecto name nombre date fecha size tamaño type tipo",
+            control: Control::Segmented {
+                labels: || DEFAULT_SORTS.iter().map(|(key, _)| t(key)).collect(),
+                icons: &[],
+                get: |app| {
+                    DEFAULT_SORTS
+                        .iter()
+                        .position(|(_, sort)| *sort == app.state.settings.default_sort)
+                        .unwrap_or(0)
+                },
+                set: |app, idx| {
+                    if let Some((_, sort)) = DEFAULT_SORTS.get(idx) {
+                        app.state.settings.default_sort = sort.clone();
+                    }
+                },
+                default: Some(|s| {
+                    DEFAULT_SORTS
+                        .iter()
+                        .position(|(_, sort)| *sort == s.default_sort)
+                        .unwrap_or(0)
+                }),
             },
         },
         SettingDef {

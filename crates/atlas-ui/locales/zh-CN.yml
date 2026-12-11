@@ -404,6 +404,9 @@ view_list: "列表"
 view_columns: "分栏"
 view_tree: "树状视图"
 ctx_view: "查看"
+ctx_sort_by: "排序方式"
+ctx_sort_ascending: "升序"
+ctx_sort_descending: "降序"
 view_icons_xl: "超大图标"
 view_icons_large: "大图标"
 view_icons_medium: "中图标"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "默认排序"
+sp_default_sort_desc: "用于没有已保存顺序的文件夹。“保持”沿用上一个文件夹的顺序。"
+sp_sort_keep: "保持"

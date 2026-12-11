@@ -404,6 +404,9 @@ view_list: "Lista"
 view_columns: "Kolumny"
 view_tree: "Drzewo"
 ctx_view: "Widok"
+ctx_sort_by: "Sortuj według"
+ctx_sort_ascending: "Rosnąco"
+ctx_sort_descending: "Malejąco"
 view_icons_xl: "Bardzo duże ikony"
 view_icons_large: "Duże ikony"
 view_icons_medium: "Średnie ikony"
@@ -1218,3 +1221,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Domyślne sortowanie"
+sp_default_sort_desc: "Kolejność dla folderów bez zapisanej. Zachowaj przejmuje ją z poprzedniego folderu."
+sp_sort_keep: "Zachowaj"

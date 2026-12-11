@@ -411,6 +411,9 @@ view_list: "List"
 view_columns: "Columns"
 view_tree: "Tree"
 ctx_view: "View"
+ctx_sort_by: "Sort by"
+ctx_sort_ascending: "Ascending"
+ctx_sort_descending: "Descending"
 view_icons_xl: "Extra large icons"
 view_icons_large: "Large icons"
 view_icons_medium: "Medium icons"
@@ -1331,3 +1334,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Default sort"
+sp_default_sort_desc: "Order for folders without a saved one. Keep follows the folder you came from."
+sp_sort_keep: "Keep"

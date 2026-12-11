@@ -117,6 +117,9 @@ pub struct Settings {
     pub show_inspector: bool,
     pub inspector_placement: InspectorPlacement,
     pub view_mode: ViewMode,
+    /// Sort for folders without a remembered order, and for new tabs.
+    /// `None` keeps the order of the folder navigated from.
+    pub default_sort: Option<(crate::file_entry::SortColumn, crate::file_entry::SortDir)>,
     pub sidebar_width: f32,
     pub inspector_width: f32,
     pub font_size: f32,
@@ -306,6 +309,7 @@ impl Default for Settings {
             show_inspector: false,
             inspector_placement: InspectorPlacement::Global,
             view_mode: ViewMode::Details,
+            default_sort: None,
             sidebar_width: 220.0,
             inspector_width: 560.0,
             font_size: 13.0,
