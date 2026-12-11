@@ -1,12 +1,9 @@
 #![allow(clippy::disallowed_methods)]
-// reason: extension commands/previews run on blocking workers and must touch files.
-//! Execute declarative extension commands: substitute placeholders in the `run`
-//! template and spawn the process(es). No shell is used — the template is split
-//! into program + args and placeholders are substituted per token, so paths with
-//! spaces are safe and there is no shell-injection surface.
+// reason: extension commands run on blocking workers and must touch files.
+//! Execute extension actions: declarative commands (templates from [`super::argv`]),
+//! sidecar commands, and the icon manager. Previews and thumbnails from extensions
+//! live in `fs::preview::extension`.
 
-mod argv;
-mod ext_preview;
 mod icon_manager;
 pub use icon_manager::{
     activate_icon_variant, active_icon_variant, installed_icon_variants, InstalledIconVariant,
@@ -14,63 +11,10 @@ pub use icon_manager::{
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::argv::{self, approved_program};
 use super::registry::CommandRef;
 use atlas_model::app_state::BgResult;
 use atlas_model::ext_model::{ExtKind, SidecarCommandRequest, SidecarCommandResponse};
-use atlas_model::pane::TabId;
-
-fn approved_program(tools: &HashMap<String, PathBuf>, name: &str) -> Option<PathBuf> {
-    tools.get(name).cloned()
-}
-
-/// Run a thumbnailer command for one `input`: substitute `{input}`/`{output}` (a temp
-/// PNG) plus `{dir}`/`{stem}`/`{ext}`, spawn the process, then decode the produced PNG
-/// into a downscaled RGBA thumbnail. Returns `None` on any failure.
-/// Blocking — call from a blocking task.
-pub fn run_thumbnail(
-    input: &Path,
-    run_tmpl: &str,
-    tools: &HashMap<String, PathBuf>,
-    max_edge: u32,
-) -> Option<(Vec<u8>, usize, usize)> {
-    let output = std::env::temp_dir().join(format!("atlas-extthumb-{}.png", uuid::Uuid::new_v4()));
-    let argv = argv::build_thumb_argv(run_tmpl, input, &output);
-    let (program, args) = argv.split_first()?;
-    let program = approved_program(tools, program)?;
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let ran = cmd.output();
-    let ok = matches!(&ran, Ok(out) if out.status.success());
-    let decoded = if ok {
-        ::image::open(&output).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
-    } else {
-        None
-    };
-    let _ = std::fs::remove_file(&output);
-    decoded
-}
-
-pub fn run_preview(
-    rt: &tokio::runtime::Handle,
-    bg_tx: flume::Sender<BgResult>,
-    cmd: CommandRef,
-    tab: TabId,
-    path: PathBuf,
-) {
-    rt.spawn_blocking(move || {
-        let result = ext_preview::run_declarative_preview(&cmd, &path);
-        let _ = bg_tx.send(BgResult::PreviewReady { tab, path, result });
-    });
-}
 
 /// Run a declarative command over `paths`, reporting completion via `BgResult`.
 pub fn run(
@@ -211,16 +155,4 @@ fn run_sidecar_command(
             dirs,
         });
     });
-}
-
-#[cfg(test)]
-mod security_tests {
-    use super::*;
-
-    #[test]
-    fn declarative_commands_only_use_declared_tools() {
-        let tools = HashMap::from([("ffmpeg".into(), PathBuf::from("ffmpeg.exe"))]);
-        assert!(approved_program(&tools, "ffmpeg").is_some());
-        assert!(approved_program(&tools, "powershell.exe").is_none());
-    }
 }
