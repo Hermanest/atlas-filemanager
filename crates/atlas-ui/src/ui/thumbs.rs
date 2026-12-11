@@ -460,7 +460,7 @@ impl App {
                 {
                     return Err(());
                 }
-                Ok(atlas_core::fs::preview::thumbnail(&path, THUMB_MAX_EDGE))
+                Ok(atlas_core::fs::preview::load_thumbnail(&path, THUMB_MAX_EDGE))
             })
             .await;
 
@@ -623,7 +623,7 @@ fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
         rgba,
         width,
         height,
-    } = atlas_core::fs::preview::thumbnail(path, max_edge).unwrap_or_default();
+    } = atlas_core::fs::preview::load_thumbnail(path, max_edge).unwrap_or_default();
 
     BgResult::GridThumbnailReady {
         path: path.to_path_buf(),
