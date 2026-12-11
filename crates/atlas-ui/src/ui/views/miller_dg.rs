@@ -53,6 +53,7 @@ use gpui::{
     Refineable, ScrollWheelEvent, ShapedLine, SharedString, Style, StyleRefinement, Styled,
     TextAlign, WeakEntity, Window,
 };
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{v_flex, ActiveTheme, ElementExt};
 use std::path::PathBuf;
 
@@ -1315,15 +1316,34 @@ impl Element for MillerDgElement {
         // MouseMove for hover feedback & tooltip dismiss
         let move_view = app_entity.clone();
         let move_hitbox = prepaint.hitbox.clone();
-        window.on_mouse_event::<MouseMoveEvent>(move |_ev, phase, window, cx| {
+        window.on_mouse_event::<MouseMoveEvent>(move |ev, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            if move_hitbox.is_hovered(window) {
-                move_view.update(cx, |this, cx| {
-                    this.notify_pane(pane_id, cx);
-                });
+            let hovered = move_hitbox.is_hovered(window);
+            let had_row = move_view
+                .read(cx)
+                .miller_hover
+                .is_some_and(|(pane, ..)| pane == pane_id);
+            if !hovered && !had_row {
+                return;
             }
+            move_view.update(cx, |this, cx| {
+                // The tooltip belongs to the whole scroll body, so it is built
+                // once per visit and would keep the first file shown. Dismiss
+                // it whenever the row under the pointer changes, as List does (#81).
+                let row = hovered
+                    .then(|| this.miller_row_at(pane_id, ev.position))
+                    .flatten()
+                    .map(|(column, row)| (pane_id, column, row));
+                if this.miller_hover != row {
+                    this.miller_hover = row;
+                    gpui_component::tooltip::Tooltip::dismiss(window, cx);
+                }
+                if hovered {
+                    this.notify_pane(pane_id, cx);
+                }
+            });
         });
 
         // MouseDown for interactions: Left click, Double click, Checkbox toggle, Right click context menu
@@ -1668,6 +1688,20 @@ impl Element for MillerDgElement {
 }
 
 impl App {
+    /// (column, row) of the Miller row under `pos` in `pane`, from the rects
+    /// the last paint recorded.
+    fn miller_row_at(&self, pane: TabId, pos: gpui::Point<Pixels>) -> Option<(usize, usize)> {
+        self.miller_row_rects
+            .borrow()
+            .iter()
+            .filter(|((owner, _), _)| *owner == pane)
+            .find_map(|((_, column), rows)| {
+                rows.iter()
+                    .find(|(_, bounds)| bounds.contains(&pos))
+                    .map(|(row, _)| (*column, *row))
+            })
+    }
+
     /// Digital Grove Miller columns view renderer (`render_miller_dg`).
     ///
     /// Fully immediate Digital Grove element following the 20 Digital Grove principles:
@@ -1952,7 +1986,10 @@ impl App {
             .min_h(px(0.))
             .on_prepaint_child(pane_bounds_recorder(pane_id, &view))
             .child(body_container)
-            .child(reveal_layer);
+            .child(reveal_layer)
+            // Without it, the first columns were only reachable by trackpad or
+            // Shift+wheel once many were open (#72).
+            .horizontal_scrollbar(&horizontal);
 
         let zone_view = key_view.clone();
         let pane_view = key_view;

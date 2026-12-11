@@ -113,7 +113,9 @@ def build(artifacts, output, base_url, fingerprint):
             path.write_bytes(content)
     for name in ["atlas.db", "atlas.files"]:
         shutil.copy2(arch / (name + ".tar.gz.sig"), arch / (name + ".sig"))
-    installer = (artifacts / "install-linux.sh").read_text()
+    # Publish this checkout's installer, not the copy attached to the release:
+    # re-running the workflow then ships installer fixes without a new release.
+    installer = (Path(__file__).resolve().parent / "install-linux.sh").read_text()
     installer = installer.replace("DEFAULT_REPOSITORY_URL=''", f"DEFAULT_REPOSITORY_URL='{base_url.rstrip('/')}'")
     installer = installer.replace("DEFAULT_SIGNING_FINGERPRINT=''", f"DEFAULT_SIGNING_FINGERPRINT='{fingerprint}'")
     (output / "install-linux.sh").write_text(installer)
