@@ -298,6 +298,8 @@ pub enum Action {
         hidden: bool,
     },
     ResetSidebarSections,
+    /// Show the collapsed sidebar at full width over the content, or hide it.
+    SetSidebarPeek(bool),
     RemoveBookmark(usize),
     AddBookmark {
         name: String,

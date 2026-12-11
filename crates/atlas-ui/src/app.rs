@@ -395,6 +395,11 @@ pub struct App {
     /// Layout the sidebar shows right now. Flips halfway through the width
     /// spring so content never snaps to icons before the panel has narrowed.
     pub(crate) sidebar_visual_collapsed: bool,
+    /// The collapsed sidebar, shown at full width over the content while the
+    /// pointer (or a drag) rests on it (#80).
+    pub(crate) sidebar_peek: bool,
+    /// Pending open or close of the peek, so passing over the rail doesn't flash it.
+    pub(crate) sidebar_peek_task: Option<gpui::Task<()>>,
     pub(crate) sidebar_width_animating: bool,
 
     // ── Windows OLE drag-and-drop ──────────────────────────────────────────

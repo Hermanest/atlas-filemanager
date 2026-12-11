@@ -207,8 +207,14 @@ impl App {
                     self.state.settings.show_sidebar = !self.state.settings.show_sidebar;
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
+                Action::SetSidebarPeek(open) => {
+                    self.sidebar_peek_task = None;
+                    self.sidebar_peek = open && self.state.settings.sidebar_collapsed;
+                }
                 Action::ToggleSidebarCollapsed => {
                     self.state.settings.sidebar_collapsed = !self.state.settings.sidebar_collapsed;
+                    self.sidebar_peek = false;
+                    self.sidebar_peek_task = None;
                     self.sidebar_width_dirty = true;
                     atlas_core::util::config::save_settings(&self.state.settings);
                 }
