@@ -297,6 +297,8 @@ pub enum Action {
         index: usize,
         hidden: bool,
     },
+    /// Show or hide one Places row (`"desktop"`, `"recycle-bin"`, …).
+    TogglePlaceHidden(String),
     ResetSidebarSections,
     RemoveBookmark(usize),
     AddBookmark {

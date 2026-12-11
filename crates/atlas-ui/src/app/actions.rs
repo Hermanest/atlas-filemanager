@@ -1699,9 +1699,22 @@ impl App {
                     }
                     atlas_core::util::config::save_profiles(&self.state.profiles);
                 }
+                Action::TogglePlaceHidden(place) => {
+                    use atlas_model::profiles::HiddenPlacesFeature;
+                    let profile = self.state.profiles.active_mut();
+                    let mut hidden = profile.scoped::<HiddenPlacesFeature>();
+                    if let Some(at) = hidden.iter().position(|p| *p == place) {
+                        hidden.remove(at);
+                    } else {
+                        hidden.push(place);
+                    }
+                    profile.set_scoped::<HiddenPlacesFeature>(&hidden);
+                    atlas_core::util::config::save_profiles(&self.state.profiles);
+                }
                 Action::ResetSidebarSections => {
-                    self.state.profiles.active_mut().sidebar_sections =
-                        atlas_model::profiles::default_sections();
+                    let profile = self.state.profiles.active_mut();
+                    profile.sidebar_sections = atlas_model::profiles::default_sections();
+                    profile.set_scoped::<atlas_model::profiles::HiddenPlacesFeature>(&Vec::new());
                     atlas_core::util::config::save_profiles(&self.state.profiles);
                 }
                 Action::RemoveBookmark(idx) => {

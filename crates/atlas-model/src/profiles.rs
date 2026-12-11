@@ -245,6 +245,15 @@ impl ProfileScoped for RecentFoldersFeature {
     type State = Vec<PathBuf>;
 }
 
+/// Marker for [`ProfileScoped`]: Places rows hidden from the sidebar, by key
+/// (`"desktop"`, `"recycle-bin"`, …).
+pub struct HiddenPlacesFeature;
+
+impl ProfileScoped for HiddenPlacesFeature {
+    const KEY: &'static str = "hidden_places";
+    type State = Vec<String>;
+}
+
 /// Name of the theme applied to new profiles. Must match a theme registered in
 /// `ThemeRegistry` (see `crates/atlas-ui/assets/themes/atlas-themes.json`).
 pub const DEFAULT_THEME: &str = "Atlas Light Glass";
