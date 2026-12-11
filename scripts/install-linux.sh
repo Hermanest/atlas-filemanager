@@ -94,8 +94,15 @@ Signed-By: /etc/apt/keyrings/atlas-filemanager.gpg
 EOF
     "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.sources" /etc/apt/sources.list.d/atlas-filemanager.sources
     "${privileged[@]}" apt-get update
-    package=atlas-filemanager
-    apt-cache show "$package" >/dev/null 2>&1 || package=atlas
+    # Pin the exact version the Atlas repository lists, so another source's
+    # "atlas" can never be the candidate; dependencies still come from the distro.
+    package=
+    for name in atlas-filemanager atlas; do
+      version=$(apt-cache madison "$name" 2>/dev/null |
+        awk -F'|' -v repo="$repository_url/apt " 'index($3, repo) {gsub(/ /, "", $2); print $2; exit}')
+      [[ -n $version ]] && { package="$name=$version"; break; }
+    done
+    [[ -n $package ]] || fail 'The Atlas repository lists no package. Try again later.'
     "${privileged[@]}" apt-get install -y "$package" ;;
   dnf|zypper)
     "${privileged[@]}" install -Dm644 "$scratch/trusted.asc" /etc/atlas-filemanager/atlas-signing-key.asc

@@ -162,6 +162,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("atlas < 1.0", nfpm)
         installer = (SCRIPTS / "install-linux.sh").read_text(encoding="utf-8")
         self.assertIn('apt-get install -y "$package"', installer)
+        self.assertIn('apt-cache madison', installer)
         self.assertIn("repoquery --repo=atlas-filemanager", installer)
         self.assertIn('zypper --non-interactive install --from atlas-filemanager "$package"', installer)
         self.assertIn('pacman -Syu --needed "atlas/$package"', installer)
@@ -196,6 +197,34 @@ class InstallerTests(unittest.TestCase):
                 commands = log.read_text().splitlines()
                 self.assertIn(f"dnf install -y {expected}", commands)
                 self.assertFalse([c for c in commands if c in ("dnf install -y atlas", "dnf install -y atlas-filemanager")])
+
+    @unittest.skipIf(os.geteuid() == 0, "privileged commands must go through the sudo mock")
+    def test_apt_pins_the_version_the_atlas_repository_serves(self):
+        # Another source offering a newer "atlas" must not win the candidate.
+        for served, expected in [("atlas", "atlas=0.1.10"), ("atlas atlas-filemanager", "atlas-filemanager=0.1.10")]:
+            with self.subTest(served=served), tempfile.TemporaryDirectory() as directory:
+                tools = Path(directory)
+                log = tools / "privileged.log"
+                mocks = {
+                    "curl": '#!/bin/bash\nwhile (($#)); do if [[ $1 == -o ]]; then echo public-key > "$2"; exit 0; fi; shift; done\n',
+                    "gpg": f'#!/bin/bash\necho "fpr:::::::::{"A" * 40}:"\n',
+                    "apt": "#!/bin/bash\nexit 1\n",
+                    "apt-cache": ('#!/bin/bash\nname=${@: -1}\n'
+                                  'echo " $name | 9.9 | http://archive.ubuntu.com/ubuntu noble/universe amd64 Packages"\n'
+                                  'if [[ " $ATLAS_TEST_SERVED " == *" $name "* ]]; then\n'
+                                  '  echo " $name | 0.1.10 | https://example.com/atlas/apt stable/main amd64 Packages"\nfi\n'),
+                    "sudo": '#!/bin/bash\necho "$*" >> "$ATLAS_TEST_LOG"\n',
+                }
+                for name, content in mocks.items():
+                    (tools / name).write_text(content)
+                    (tools / name).chmod(0o755)
+                result = self.run_installer("ID=debian\n", "--repo-url", "https://example.com/atlas", "--fingerprint", "A" * 40,
+                                            env={"PATH": str(tools) + ":" + os.environ["PATH"],
+                                                 "ATLAS_TEST_LOG": str(log), "ATLAS_TEST_SERVED": served})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = log.read_text().splitlines()
+                self.assertIn(f"apt-get install -y {expected}", commands)
+                self.assertFalse([c for c in commands if "=9.9" in c])
 
     def test_distribution_detection_without_mutating_the_system(self):
         for identity, manager in [("ubuntu", "apt"), ("debian", "apt"), ("linuxmint", "apt"), ("fedora", "dnf"), ("opensuse-tumbleweed", "zypper"), ("arch", "pacman"), ("endeavouros", "pacman")]:
