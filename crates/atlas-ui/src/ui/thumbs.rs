@@ -448,7 +448,7 @@ impl App {
                 {
                     return Err(());
                 }
-                let thumb = atlas_core::fs::preview::thumbnail(&path, THUMB_MAX_EDGE)
+                let thumb = atlas_core::fs::preview::load_thumbnail(&path, THUMB_MAX_EDGE)
                     .map(|thumb| (thumb.rgba, thumb.width, thumb.height));
                 Ok(thumb)
             })
@@ -593,7 +593,7 @@ fn thumb_ready(path: PathBuf, thumb: Option<(Vec<u8>, usize, usize)>) -> BgResul
 /// Decode `path` and box-resize so its longest edge is `max_edge`, returning packed
 /// RGBA8. Returns an empty vec on any failure (cached as a permanent miss).
 fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
-    let thumb = atlas_core::fs::preview::thumbnail(path, max_edge)
+    let thumb = atlas_core::fs::preview::load_thumbnail(path, max_edge)
         .map(|thumb| (thumb.rgba, thumb.width, thumb.height));
 
     thumb_ready(path.to_path_buf(), thumb)

@@ -118,7 +118,7 @@ pub async fn load_preview(tab: TabId, path: PathBuf, tx: flume::Sender<BgResult>
     let _ = tx.send(BgResult::PreviewReady { tab, path, result });
 }
 
-pub fn thumbnail(path: &std::path::Path, max_edge: u32) -> Option<ImageData> {
+pub fn load_thumbnail(path: &std::path::Path, max_edge: u32) -> Option<ImageData> {
     if is_cloud_placeholder(path) || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         return None;
     }
@@ -151,7 +151,7 @@ pub async fn load_multi_thumbnail(
 ) {
     let thumbnail_path = path.clone();
     let decoded =
-        tokio::task::spawn_blocking(move || thumbnail(&thumbnail_path, MAX_MULTI_THUMBNAIL_EDGE))
+        tokio::task::spawn_blocking(move || load_thumbnail(&thumbnail_path, MAX_MULTI_THUMBNAIL_EDGE))
             .await
             .ok()
             .flatten();
