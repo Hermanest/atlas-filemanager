@@ -732,8 +732,8 @@ mod tests {
             self.0
         }
 
-        fn preview<'a>(&'a self, _path: &'a Path) -> crate::previewer::PreviewFuture<'a> {
-            Box::pin(async { crate::preview_cache::PreviewResult::Binary { size: 0 } })
+        fn preview(&self, _path: &Path) -> crate::preview_cache::PreviewResult {
+            crate::preview_cache::PreviewResult::Binary { size: 0 }
         }
 
         fn supports_thumbnail(&self) -> bool {

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use atlas_model::preview_cache::{ImageData, PreviewResult};
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 pub(super) struct AudioPreviewer;
 
@@ -16,8 +16,8 @@ impl Previewer for AudioPreviewer {
         ]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, preview_audio))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_audio(path)
     }
 
     fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {

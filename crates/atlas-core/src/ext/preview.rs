@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use atlas_model::ext_model::{CommandRef, ExtKind};
 use atlas_model::preview_cache::{ImageData, PreviewResult, SlidePreview};
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 use super::argv::{approved_program, build_thumb_argv};
 use super::Registry;
@@ -119,7 +119,7 @@ impl Previewer for ExtensionPreviewer {
         &self.exts
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
+    fn preview(&self, path: &Path) -> PreviewResult {
         // Commands write temp files, so private files keep the built-in preview.
         let Some(cmd) = self
             .preview
@@ -129,13 +129,7 @@ impl Previewer for ExtensionPreviewer {
             return self.base.preview(path);
         };
 
-        let input = path.to_path_buf();
-
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || command_preview(&cmd, &input))
-                .await
-                .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
-        })
+        command_preview(&cmd, path)
     }
 
     fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {

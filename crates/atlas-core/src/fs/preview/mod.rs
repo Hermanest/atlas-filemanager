@@ -111,7 +111,10 @@ pub async fn load_preview(tab: TabId, path: PathBuf, tx: flume::Sender<BgResult>
                 size: std::fs::metadata(&path).map_or(0, |m| m.len()),
             }
         } else {
-            previewer.preview(&path).await
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || previewer.preview(&path))
+                .await
+                .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
         }
     };
 
@@ -173,17 +176,6 @@ pub async fn load_multi_thumbnail(
         width,
         height,
     });
-}
-
-async fn decode_blocking(
-    path: &std::path::Path,
-    decode: fn(&std::path::Path) -> PreviewResult,
-) -> PreviewResult {
-    let path = path.to_path_buf();
-
-    tokio::task::spawn_blocking(move || decode(&path))
-        .await
-        .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
 }
 
 fn syntax_key(path: &std::path::Path) -> String {
