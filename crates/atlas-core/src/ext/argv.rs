@@ -76,3 +76,8 @@ pub(crate) fn build_thumb_argv(run: &str, input: &Path, output: &Path) -> Vec<St
         })
         .collect()
 }
+
+/// Resolve `name` only if the extension declared it; anything else is refused.
+pub(crate) fn approved_program(tools: &HashMap<String, PathBuf>, name: &str) -> Option<PathBuf> {
+    tools.get(name).cloned()
+}

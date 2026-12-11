@@ -603,6 +603,7 @@ impl App {
                 if let Ok(loaded) = loaded {
                     let _ = this.update(cx, |app, cx| {
                         app.ext_registry = loaded;
+                        atlas_core::ext::preview::register_previewers(&app.ext_registry);
                         #[cfg(feature = "provider-host")]
                         {
                             if app.ext_registry.has_sidebar_section("cloud") {

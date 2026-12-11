@@ -1542,12 +1542,7 @@ impl App {
             // Every request carries `ahead`: true for prefetch-only cells, which
             // never take the last decode slots from what is on screen.
             let mut imgs: Vec<(std::path::PathBuf, bool)> = Vec::new();
-            let mut exts: Vec<(
-                std::path::PathBuf,
-                String,
-                std::collections::HashMap<String, std::path::PathBuf>,
-                bool,
-            )> = Vec::new();
+            let mut exts: Vec<(std::path::PathBuf, bool)> = Vec::new();
             // Windows: non-native-image files routed through IShellItemImageFactory.
             let mut shell_paths: Vec<(std::path::PathBuf, bool, bool)> = Vec::new();
             let mut request_folder_icon = false;
@@ -1607,14 +1602,13 @@ impl App {
                 } else if self.thumb_textures.contains_key(&entry.path()) {
                     all_visible.push(entry.path());
                 } else {
-                    let ext_cmd = entry.extension().as_deref().and_then(|ext| {
-                        self.ext_registry
-                            .thumbnailer_for(ext)
-                            .map(|cmd| (cmd.command.run.clone(), cmd.tools))
-                    });
-                    if let Some((run, tools)) = ext_cmd {
+                    if entry.extension().as_deref().is_some_and(|e| {
+                        atlas_core::fs::preview::registry()
+                            .for_ext_ignore_case(e)
+                            .renders_via_external_process()
+                    }) {
                         all_visible.push(entry.path());
-                        exts.push((entry.path(), run, tools, ahead));
+                        exts.push((entry.path(), ahead));
                     }
                 }
             }
@@ -1654,11 +1648,11 @@ impl App {
                 self.request_thumbnail(&path);
             }
         }
-        for (path, run, tools, ahead) in to_request_ext {
+        for (path, ahead) in to_request_ext {
             if !(ahead
                 && self.ext_thumb_inflight.len() + PREFETCH_HEADROOM >= MAX_EXT_THUMB_INFLIGHT)
             {
-                self.request_ext_thumbnail(&path, run, tools);
+                self.request_ext_thumbnail(&path);
             }
         }
         #[cfg(target_os = "windows")]

@@ -21,7 +21,7 @@ pub use archive::load_archive_preview;
 pub use linux_thumb::freedesktop_thumbnail;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Metadata-only guard for automatic reads. A failed attribute query is treated
 /// conservatively: automatic previews must never hydrate an offline cloud file.
@@ -66,30 +66,34 @@ pub(crate) const MAX_IMAGE_PREVIEW_EDGE: u32 = 1600;
 pub(crate) const MAX_MULTI_THUMBNAIL_EDGE: u32 = 384;
 pub(crate) const MAX_PDF_PREVIEW_EDGE: &str = "1024";
 
-pub fn registry() -> &'static PreviewRegistry {
-    static REGISTRY: OnceLock<PreviewRegistry> = OnceLock::new();
+static REGISTRY: LazyLock<RwLock<PreviewRegistry>> = LazyLock::new(|| {
+    let mut registry = PreviewRegistry::new(Arc::new(FallbackPreviewer));
 
-    REGISTRY.get_or_init(|| {
-        let mut registry = PreviewRegistry::new(Arc::new(FallbackPreviewer));
+    let builtins: [Arc<dyn Previewer>; 7] = [
+        Arc::new(ImagePreviewer),
+        Arc::new(VideoPreviewer),
+        Arc::new(AudioPreviewer),
+        Arc::new(PdfPreviewer),
+        Arc::new(ModelPreviewer),
+        Arc::new(DocumentPreviewer),
+        Arc::new(MarkdownPreviewer),
+    ];
 
-        let builtins: [Arc<dyn Previewer>; 7] = [
-            Arc::new(ImagePreviewer),
-            Arc::new(VideoPreviewer),
-            Arc::new(AudioPreviewer),
-            Arc::new(PdfPreviewer),
-            Arc::new(ModelPreviewer),
-            Arc::new(DocumentPreviewer),
-            Arc::new(MarkdownPreviewer),
-        ];
-
-        for previewer in builtins {
-            registry
-                .register(previewer)
-                .expect("built-in previewers share an extension");
-        }
-
+    for previewer in builtins {
         registry
-    })
+            .register(previewer)
+            .expect("built-in previewers share an extension");
+    }
+
+    RwLock::new(registry)
+});
+
+pub fn registry() -> RwLockReadGuard<'static, PreviewRegistry> {
+    REGISTRY.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn registry_mut() -> RwLockWriteGuard<'static, PreviewRegistry> {
+    REGISTRY.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub async fn load_preview(tab: TabId, path: PathBuf, tx: flume::Sender<BgResult>) {
@@ -197,10 +201,11 @@ mod tests {
     use atlas_model::preview_cache::PreviewResult;
 
     fn preview_bytes(bytes: &[u8], ext: &str) -> PreviewResult {
-        registry()
+        let registry = registry();
+        registry
             .for_ext(ext)
             .preview_bytes(bytes, ext)
-            .or_else(|| registry().fallback().preview_bytes(bytes, ext))
+            .or_else(|| registry.fallback().preview_bytes(bytes, ext))
             .unwrap()
     }
 

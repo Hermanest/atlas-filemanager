@@ -51,6 +51,12 @@ pub trait Previewer: Send + Sync {
     fn renders_via_temp_files(&self) -> bool {
         false
     }
+
+    /// Runs an external program, so callers should queue it with the
+    /// other slow, process-bound thumbnails.
+    fn renders_via_external_process(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +88,7 @@ impl std::error::Error for RegisterError {}
 pub struct PreviewRegistry {
     previewers: Vec<Arc<dyn Previewer>>,
     by_ext: HashMap<String, usize>,
+    by_ext_overrides: HashMap<String, Arc<dyn Previewer>>,
     fallback: Arc<dyn Previewer>,
 }
 
@@ -91,6 +98,7 @@ impl PreviewRegistry {
         Self {
             previewers: Vec::new(),
             by_ext: HashMap::new(),
+            by_ext_overrides: HashMap::new(),
             fallback,
         }
     }
@@ -130,6 +138,20 @@ impl PreviewRegistry {
         Ok(())
     }
 
+    /// Acts like `register`, but the previewer's extensions take over
+    /// from whatever previewers already handle them instead of being rejected.
+    pub fn register_override(&mut self, previewer: Arc<dyn Previewer>) {
+        for ext in previewer.extensions() {
+            let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+            self.by_ext_overrides.insert(ext, previewer.clone());
+        }
+    }
+
+    /// Drop every `register_override`, so `register`ed previewers apply again.
+    pub fn clear_overrides(&mut self) {
+        self.by_ext_overrides.clear();
+    }
+
     pub fn fallback(&self) -> Arc<dyn Previewer> {
         self.fallback.clone()
     }
@@ -156,6 +178,10 @@ impl PreviewRegistry {
 
     /// Previewer for a lowercase extension, or the fallback.
     pub fn for_ext(&self, ext: &str) -> Arc<dyn Previewer> {
+        if let Some(previewer) = self.by_ext_overrides.get(ext) {
+            return previewer.clone();
+        }
+        
         self.by_ext.get(ext).map_or_else(
             || self.fallback.clone(),
             |&index| self.previewers[index].clone(),
@@ -220,6 +246,20 @@ mod tests {
             }
         );
         assert_eq!(registry.for_ext("psd").id(), "fallback");
+    }
+
+    #[test]
+    fn override_takes_only_its_own_extensions() {
+        let mut registry = registry();
+        registry
+            .register(Arc::new(Fake("image", &["png", "jpg"])))
+            .unwrap();
+        registry.register_override(Arc::new(Fake("custom", &[".PNG"])));
+        assert_eq!(registry.for_ext("png").id(), "custom");
+        assert_eq!(registry.for_ext("jpg").id(), "image");
+
+        registry.clear_overrides();
+        assert_eq!(registry.for_ext("png").id(), "image");
     }
 
     #[test]

@@ -15,7 +15,6 @@ use atlas_model::preview_cache::ImageData;
 use gpui::ColorExt as _;
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage};
 use gpui_component::ActiveTheme as _;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -424,12 +423,7 @@ impl App {
     /// command template). Idempotent and throttled: skips if already known or if the
     /// external-process cap is reached (re-issued next frame). On completion it reports
     /// via the same `BgResult::GridThumbnailReady` path as native decodes.
-    pub(crate) fn request_ext_thumbnail(
-        &mut self,
-        path: &std::path::Path,
-        run_tmpl: String,
-        tools: HashMap<String, PathBuf>,
-    ) {
+    pub(crate) fn request_ext_thumbnail(&mut self, path: &std::path::Path) {
         if atlas_core::vault::live::is_private(path) {
             return;
         }
@@ -466,25 +460,17 @@ impl App {
                 {
                     return Err(());
                 }
-                #[cfg(target_os = "linux")]
-                if let Some(thumb) =
-                    atlas_core::fs::preview::freedesktop_thumbnail(&path, THUMB_MAX_EDGE)
-                {
-                    return Ok(Some(thumb));
-                }
-                let thumb = atlas_core::ext::runner::run_thumbnail(
-                    &path,
-                    &run_tmpl,
-                    &tools,
-                    THUMB_MAX_EDGE,
-                );
-                Ok(thumb)
+                Ok(atlas_core::fs::preview::thumbnail(&path, THUMB_MAX_EDGE))
             })
             .await;
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
+                Ok(Ok(Some(ImageData {
+                    rgba,
+                    width,
+                    height,
+                }))) => BgResult::GridThumbnailReady {
                     path: report,
                     rgba,
                     width,
@@ -574,7 +560,11 @@ impl App {
 
             let bg = match result {
                 Ok(Err(())) => BgResult::GridThumbnailSkipped { path: report },
-                Ok(Ok(Some((rgba, width, height)))) => BgResult::GridThumbnailReady {
+                Ok(Ok(Some(ImageData {
+                    rgba,
+                    width,
+                    height,
+                }))) => BgResult::GridThumbnailReady {
                     path: report,
                     rgba,
                     width,

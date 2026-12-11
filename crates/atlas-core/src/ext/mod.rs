@@ -5,9 +5,11 @@
 //! enable/disable them, and their contributions — commands in the palette and the
 //! right-click menu — appear without recompiling Atlas.
 
+pub(crate) mod argv;
 pub mod install;
 pub mod manifest;
 pub mod marketplace;
+pub mod preview;
 pub mod provider_sidecar;
 pub mod registry;
 pub mod runner;

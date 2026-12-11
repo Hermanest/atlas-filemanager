@@ -157,7 +157,7 @@ fn preview_fingerprint(app: &App) -> u64 {
     app.preview_visible_for_focused().hash(&mut hasher);
     if app.preview_visible_for_focused() {
         app.state
-            .active_preview_request(atlas_core::fs::preview::registry())
+            .active_preview_request(&atlas_core::fs::preview::registry())
             .hash(&mut hasher);
     }
 
@@ -389,7 +389,7 @@ impl App {
         }
         let request = self
             .state
-            .active_preview_request(atlas_core::fs::preview::registry());
+            .active_preview_request(&atlas_core::fs::preview::registry());
         let Some(request) = request else {
             self.cancel_pending_preview();
             self.state.clear_preview(tab);
@@ -433,7 +433,7 @@ impl App {
             || !self.preview_visible_for_focused()
             || self
                 .state
-                .active_preview_request(atlas_core::fs::preview::registry())
+                .active_preview_request(&atlas_core::fs::preview::registry())
                 .as_ref()
                 != Some(&request)
         {
@@ -499,17 +499,14 @@ impl App {
         self.rt.spawn(async move {
             atlas_core::fs::preview::metadata::load(tab, metadata_path, metadata_tx).await;
         });
-        let previewer = path
+        // A preview extension whose tools are missing: say so, installing them when a
+        // tool provider can (`ExtToolInstalled` retries the preview).
+        let missing_tools = path
             .extension()
             .and_then(|e| e.to_str())
-            .and_then(|ext| self.ext_registry.previewer_for(ext));
-        if let Some(cmd) = previewer {
-            atlas_core::ext::runner::run_preview(&self.rt, tx, cmd, tab, path);
-        } else if let Some((extension, missing)) = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .and_then(|ext| self.ext_registry.missing_preview_tools_for(ext))
-        {
+            .filter(|ext| self.ext_registry.previewer_for(ext).is_none())
+            .and_then(|ext| self.ext_registry.missing_preview_tools_for(ext));
+        if let Some((extension, missing)) = missing_tools {
             let installing = if let Some(request) = path
                 .extension()
                 .and_then(|e| e.to_str())

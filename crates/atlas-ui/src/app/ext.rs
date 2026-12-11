@@ -63,6 +63,7 @@ pub enum ExtAction {
 impl App {
     pub(crate) fn reload_ext_registry(&mut self) {
         self.ext_registry = atlas_core::ext::Registry::load(&self.state.ext.enabled);
+        atlas_core::ext::preview::register_previewers(&self.ext_registry);
         // A selected file must be retried when its provider changes.
         self.state.preview.paths.clear();
         self.refresh_conversion_tools();
