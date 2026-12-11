@@ -93,6 +93,15 @@ Architectures: amd64
 Signed-By: /etc/apt/keyrings/atlas-filemanager.gpg
 EOF
     "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.sources" /etc/apt/sources.list.d/atlas-filemanager.sources
+    # Like dnf's priority=50: the Atlas repository wins for these two names, on
+    # later upgrades too, while every other package keeps its usual source.
+    host=${repository_url#https://}
+    cat > "$scratch/atlas-filemanager.pref" <<EOF
+Package: atlas atlas-filemanager
+Pin: origin "${host%%[:/]*}"
+Pin-Priority: 990
+EOF
+    "${privileged[@]}" install -Dm644 "$scratch/atlas-filemanager.pref" /etc/apt/preferences.d/atlas-filemanager.pref
     "${privileged[@]}" apt-get update
     # Pin the exact version the Atlas repository lists, so another source's
     # "atlas" can never be the candidate; dependencies still come from the distro.
