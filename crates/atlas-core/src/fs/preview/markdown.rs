@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use atlas_model::preview_cache::{MarkdownBlock, MdSpan, PreviewResult};
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 use super::syntax::highlight_text;
 
@@ -16,8 +16,8 @@ impl Previewer for MarkdownPreviewer {
         &["md", "markdown", "mdown", "mkd"]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(preview_markdown(path))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_markdown(path)
     }
 
     fn preview_bytes(&self, bytes: &[u8], _ext: &str) -> Option<PreviewResult> {
@@ -25,8 +25,8 @@ impl Previewer for MarkdownPreviewer {
     }
 }
 
-async fn preview_markdown(path: &Path) -> PreviewResult {
-    let meta = match tokio::fs::metadata(path).await {
+fn preview_markdown(path: &Path) -> PreviewResult {
+    let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
@@ -47,17 +47,16 @@ async fn preview_markdown(path: &Path) -> PreviewResult {
         return PreviewResult::Error("Not a regular file".to_string());
     }
 
-    let file = match tokio::fs::File::open(path).await {
+    let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
 
     let mut bytes = Vec::new();
-    use tokio::io::AsyncReadExt;
+    use std::io::Read;
     if let Err(e) = file
         .take(super::MAX_TEXT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .await
     {
         return PreviewResult::Error(e.to_string());
     }
@@ -263,15 +262,13 @@ fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_preview_markdown_regular_file() {
+    #[test]
+    fn test_preview_markdown_regular_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("readme.md");
-        tokio::fs::write(&path, b"# Hello World\n\nThis is markdown.")
-            .await
-            .unwrap();
+        std::fs::write(&path, b"# Hello World\n\nThis is markdown.").unwrap();
 
-        let res = preview_markdown(&path).await;
+        let res = preview_markdown(&path);
         match res {
             PreviewResult::Markdown { source, blocks, .. } => {
                 assert!(source.contains("Hello World"));
@@ -282,8 +279,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn test_preview_markdown_fifo_rejected() {
+    #[test]
+    fn test_preview_markdown_fifo_rejected() {
         let tmp = tempfile::tempdir().unwrap();
         let fifo_path = tmp.path().join("test_fifo.md");
 
@@ -292,11 +289,12 @@ mod tests {
             .status();
         if let Ok(st) = status {
             if st.success() {
-                let preview_result = tokio::time::timeout(
-                    std::time::Duration::from_millis(500),
-                    preview_markdown(&fifo_path),
-                )
-                .await;
+                // Read on another thread, so a hang fails the test instead of stalling it
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(preview_markdown(&fifo_path));
+                });
+                let preview_result = rx.recv_timeout(std::time::Duration::from_millis(500));
 
                 assert!(
                     preview_result.is_ok(),

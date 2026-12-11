@@ -1,12 +1,8 @@
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::preview_cache::{ImageData, PreviewResult};
-
-pub type PreviewFuture<'a> = Pin<Box<dyn Future<Output = PreviewResult> + Send + 'a>>;
 
 /// A decoder for one family of files, registered under the extensions it handles.
 pub trait Previewer: Send + Sync {
@@ -16,8 +12,8 @@ pub trait Previewer: Send + Sync {
     /// Lowercase extensions without the leading dot.
     fn extensions(&self) -> &[&str];
 
-    /// Full inspector preview.
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a>;
+    /// Full inspector preview. Blocking.
+    fn preview(&self, path: &Path) -> PreviewResult;
 
     /// Thumbnail with its longest edge at most `max_edge`. Blocking.
     fn thumbnail(&self, _path: &Path, _max_edge: u32) -> Option<ImageData> {
@@ -204,8 +200,8 @@ mod tests {
             self.1
         }
 
-        fn preview<'a>(&'a self, _path: &'a Path) -> PreviewFuture<'a> {
-            Box::pin(async { PreviewResult::Binary { size: 0 } })
+        fn preview(&self, _path: &Path) -> PreviewResult {
+            PreviewResult::Binary { size: 0 }
         }
     }
 

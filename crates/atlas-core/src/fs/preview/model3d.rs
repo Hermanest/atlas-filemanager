@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use atlas_model::preview_cache::{ImageData, PreviewResult};
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 pub(super) struct ModelPreviewer;
 
@@ -23,8 +23,8 @@ impl Previewer for ModelPreviewer {
         &["glb", "gltf", "fbx", "obj", "stl"]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, preview_model))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_model(path)
     }
 
     fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {

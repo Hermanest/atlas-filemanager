@@ -9,7 +9,7 @@ pub(crate) use magick::image_file_to_preview;
 use std::path::Path;
 
 use atlas_model::preview_cache::PreviewResult;
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 const CSV_MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -26,8 +26,8 @@ impl Previewer for DocumentPreviewer {
         ]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, document_preview))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        document_preview(path)
     }
 
     fn preview_bytes(&self, bytes: &[u8], ext: &str) -> Option<PreviewResult> {
@@ -70,8 +70,8 @@ impl Previewer for PdfPreviewer {
         &["pdf"]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, preview_pdf))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_pdf(path)
     }
 
     fn preview_bytes(&self, bytes: &[u8], _ext: &str) -> Option<PreviewResult> {

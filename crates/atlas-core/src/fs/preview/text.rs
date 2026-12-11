@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use atlas_model::preview_cache::PreviewResult;
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 use super::syntax::highlight_text;
 
@@ -16,14 +16,12 @@ impl Previewer for FallbackPreviewer {
         &[]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(async move {
-            if crate::fs::archive::is_archive_path(path) {
-                super::decode_blocking(path, super::archive::preview_archive_listing).await
-            } else {
-                preview_text(path, &super::syntax_key(path)).await
-            }
-        })
+    fn preview(&self, path: &Path) -> PreviewResult {
+        if crate::fs::archive::is_archive_path(path) {
+            super::archive::preview_archive_listing(path)
+        } else {
+            preview_text(path, &super::syntax_key(path))
+        }
     }
 
     fn preview_bytes(&self, bytes: &[u8], ext: &str) -> Option<PreviewResult> {
@@ -31,8 +29,8 @@ impl Previewer for FallbackPreviewer {
     }
 }
 
-async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
-    let meta = match tokio::fs::metadata(path).await {
+fn preview_text(path: &Path, ext: &str) -> PreviewResult {
+    let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
@@ -53,17 +51,16 @@ async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
         return PreviewResult::Error("Not a regular file".to_string());
     }
 
-    let file = match tokio::fs::File::open(path).await {
+    let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => return PreviewResult::Error(e.to_string()),
     };
 
     let mut bytes = Vec::new();
-    use tokio::io::AsyncReadExt;
+    use std::io::Read;
     if let Err(e) = file
         .take(super::MAX_TEXT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .await
     {
         return PreviewResult::Error(e.to_string());
     }
@@ -72,13 +69,8 @@ async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
         return PreviewResult::Binary { size: meta.len() };
     }
     if let Ok(text) = String::from_utf8(bytes) {
-        let ext = ext.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let lines = highlight_text(&text, &ext);
-            PreviewResult::Text { lines, text }
-        })
-        .await
-        .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
+        let lines = highlight_text(&text, ext);
+        PreviewResult::Text { lines, text }
     } else {
         PreviewResult::Binary { size: meta.len() }
     }
@@ -104,13 +96,13 @@ fn preview_text_bytes(bytes: Vec<u8>, ext: &str) -> PreviewResult {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_preview_text_regular_file() {
+    #[test]
+    fn test_preview_text_regular_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.txt");
-        tokio::fs::write(&path, b"hello world").await.unwrap();
+        std::fs::write(&path, b"hello world").unwrap();
 
-        let res = preview_text(&path, "txt").await;
+        let res = preview_text(&path, "txt");
         match res {
             PreviewResult::Text { text, .. } => assert_eq!(text, "hello world"),
             other => panic!("Expected text preview, got {other:?}"),
@@ -118,8 +110,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn test_preview_fifo_does_not_hang() {
+    #[test]
+    fn test_preview_fifo_does_not_hang() {
         let tmp = tempfile::tempdir().unwrap();
         let fifo_path = tmp.path().join("test_fifo");
 
@@ -128,11 +120,12 @@ mod tests {
             .status();
         if let Ok(st) = status {
             if st.success() {
-                let preview_result = tokio::time::timeout(
-                    std::time::Duration::from_millis(500),
-                    preview_text(&fifo_path, "txt"),
-                )
-                .await;
+                // Read on another thread, so a hang fails the test instead of stalling it
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(preview_text(&fifo_path, "txt"));
+                });
+                let preview_result = rx.recv_timeout(std::time::Duration::from_millis(500));
 
                 assert!(
                     preview_result.is_ok(),

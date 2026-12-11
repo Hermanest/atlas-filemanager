@@ -5,7 +5,7 @@ use image::ImageDecoder as _;
 use std::path::Path;
 
 use atlas_model::preview_cache::{ImageData, PreviewResult};
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 use super::MAX_IMAGE_PREVIEW_EDGE;
 
@@ -22,8 +22,8 @@ impl Previewer for ImagePreviewer {
         ]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, preview_image))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_image(path)
     }
 
     fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {

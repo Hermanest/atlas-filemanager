@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use atlas_model::preview_cache::PreviewResult;
-use atlas_model::previewer::{PreviewFuture, Previewer};
+use atlas_model::previewer::Previewer;
 
 #[cfg(target_os = "linux")]
 use super::MAX_IMAGE_PREVIEW_EDGE;
@@ -24,8 +24,8 @@ impl Previewer for VideoPreviewer {
         ]
     }
 
-    fn preview<'a>(&'a self, path: &'a Path) -> PreviewFuture<'a> {
-        Box::pin(super::decode_blocking(path, preview_video))
+    fn preview(&self, path: &Path) -> PreviewResult {
+        preview_video(path)
     }
 
     fn supports_static_preview(&self) -> bool {
