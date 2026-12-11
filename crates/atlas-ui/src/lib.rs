@@ -163,6 +163,13 @@ pub struct SidebarHideSection {
     pub index: usize,
 }
 
+/// Show or hide one Places row from the section header menu.
+#[derive(gpui::Action, Clone, PartialEq, Eq, serde::Deserialize)]
+#[action(namespace = atlas, no_json)]
+pub struct SidebarTogglePlace {
+    pub place: String,
+}
+
 #[derive(gpui::Action, Clone, PartialEq, Eq, serde::Deserialize)]
 #[action(namespace = atlas, no_json)]
 pub struct SidebarMoveSectionUp {

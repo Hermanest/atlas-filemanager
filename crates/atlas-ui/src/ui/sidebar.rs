@@ -26,7 +26,7 @@ use crate::{
     SidebarDeleteTag, SidebarEmptyRecycleBin, SidebarHideSection, SidebarMoveSectionDown,
     SidebarMoveSectionUp, SidebarNewGlobalTag, SidebarNewProfileTag, SidebarOpenRecycleBin,
     SidebarOpenRecycleBinNewTab, SidebarRemoveBookmark, SidebarRenameTag, SidebarResetSections,
-    SidebarToggleSection,
+    SidebarTogglePlace, SidebarToggleSection,
 };
 #[cfg(feature = "provider-host")]
 use crate::{RemoveCloudRemote, RemoveNetworkShare, StartRenameCloudRemote};
@@ -1471,6 +1471,17 @@ impl Render for SidebarPanel {
                     }
                 }),
             )
+            .on_action(
+                cx.listener(|this, action: &SidebarTogglePlace, _window, cx| {
+                    if let Some(app) = this.app.upgrade() {
+                        let place = action.place.clone();
+                        app.update(cx, |app, cx| {
+                            app.process_actions(vec![Action::TogglePlaceHidden(place)]);
+                            cx.notify();
+                        });
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &SidebarResetSections, _window, cx| {
                 if let Some(app) = this.app.upgrade() {
                     app.update(cx, |app, cx| {
@@ -2402,6 +2413,34 @@ fn sidebar_drop_drag_paths(
 }
 
 #[cfg(test)]
+mod hidden_places_tests {
+    use super::{place_folders, place_keys, visible_places, RECYCLE_BIN_PLACE};
+
+    #[test]
+    fn a_hidden_place_leaves_the_sidebar_and_the_rest_stay() {
+        let all = visible_places(&[]);
+        let every_key: Vec<String> = place_keys()
+            .into_iter()
+            .map(|(key, _)| key.into())
+            .collect();
+        assert!(visible_places(&every_key).is_empty());
+        assert_eq!(
+            every_key.last().map(String::as_str),
+            Some(RECYCLE_BIN_PLACE)
+        );
+        // Folders the OS doesn't report (e.g. no Desktop on a server) are skipped anyway.
+        if let Some((key, _, label, _)) = place_folders()
+            .into_iter()
+            .find(|(.., folder)| folder.is_some())
+        {
+            let rest = visible_places(&[key.to_string()]);
+            assert_eq!(rest.len(), all.len() - 1);
+            assert!(rest.iter().all(|(_, other, _)| *other != label));
+        }
+    }
+}
+
+#[cfg(test)]
 mod dropzone_selection_tests {
     use super::sidebar_drop_drag_paths;
     use atlas_model::app_state::StagedDrop;
@@ -2494,6 +2533,88 @@ pub(crate) fn drive_icon_name(drive: &atlas_core::fs::mounts::DriveInfo) -> &'st
     }
 }
 
+/// Key of the Recycle Bin among the Places rows (see [`visible_places`]).
+const RECYCLE_BIN_PLACE: &str = "recycle-bin";
+
+/// Places rows the user hid from the sidebar, by key.
+fn hidden_places(app: &Entity<AtlasApp>, cx: &gpui::App) -> Vec<String> {
+    app.read(cx)
+        .state
+        .profiles
+        .active()
+        .scoped::<atlas_model::profiles::HiddenPlacesFeature>()
+}
+
+/// Every Places folder as (key, label), in sidebar order, the Recycle Bin last.
+pub(crate) fn place_keys() -> Vec<(&'static str, String)> {
+    let mut places: Vec<_> = place_folders()
+        .into_iter()
+        .map(|(key, _, label, _)| (key, label))
+        .collect();
+    places.push((
+        RECYCLE_BIN_PLACE,
+        rust_i18n::t!("sidebar_recycle_bin").to_string(),
+    ));
+    places
+}
+
+fn place_folders() -> [(&'static str, &'static str, String, Option<PathBuf>); 7] {
+    [
+        (
+            "home",
+            "house",
+            rust_i18n::t!("sidebar_home").to_string(),
+            dirs::home_dir(),
+        ),
+        (
+            "desktop",
+            "monitor",
+            rust_i18n::t!("sidebar_desktop").to_string(),
+            dirs::desktop_dir(),
+        ),
+        (
+            "documents",
+            "file-text",
+            rust_i18n::t!("sidebar_documents").to_string(),
+            dirs::document_dir(),
+        ),
+        (
+            "downloads",
+            "download-simple",
+            rust_i18n::t!("sidebar_downloads").to_string(),
+            dirs::download_dir(),
+        ),
+        (
+            "pictures",
+            "image",
+            rust_i18n::t!("sidebar_pictures").to_string(),
+            dirs::picture_dir(),
+        ),
+        (
+            "music",
+            "music-notes",
+            rust_i18n::t!("sidebar_music").to_string(),
+            dirs::audio_dir(),
+        ),
+        (
+            "videos",
+            "film-strip",
+            rust_i18n::t!("sidebar_videos").to_string(),
+            dirs::video_dir(),
+        ),
+    ]
+}
+
+/// The Places folders to draw as (icon, label, folder): known to the OS and
+/// not hidden by the user (#93).
+fn visible_places(hidden: &[String]) -> Vec<(&'static str, String, PathBuf)> {
+    place_folders()
+        .into_iter()
+        .filter(|(key, ..)| !hidden.iter().any(|place| place == key))
+        .filter_map(|(_, icon, label, folder)| folder.map(|folder| (icon, label, folder)))
+        .collect()
+}
+
 #[inline]
 fn ph_icon(name: &str) -> AtlasIcon {
     match name {
@@ -2547,46 +2668,8 @@ fn render_collapsed_sections(
         let mut section_has_items = false;
         match section.kind {
             SectionKind::Places => {
-                let places: Vec<(&'static str, String, PathBuf)> = [
-                    (
-                        "house",
-                        rust_i18n::t!("sidebar_home").to_string(),
-                        dirs::home_dir(),
-                    ),
-                    (
-                        "monitor",
-                        rust_i18n::t!("sidebar_desktop").to_string(),
-                        dirs::desktop_dir(),
-                    ),
-                    (
-                        "file-text",
-                        rust_i18n::t!("sidebar_documents").to_string(),
-                        dirs::document_dir(),
-                    ),
-                    (
-                        "download-simple",
-                        rust_i18n::t!("sidebar_downloads").to_string(),
-                        dirs::download_dir(),
-                    ),
-                    (
-                        "image",
-                        rust_i18n::t!("sidebar_pictures").to_string(),
-                        dirs::picture_dir(),
-                    ),
-                    (
-                        "music-notes",
-                        rust_i18n::t!("sidebar_music").to_string(),
-                        dirs::audio_dir(),
-                    ),
-                    (
-                        "film-strip",
-                        rust_i18n::t!("sidebar_videos").to_string(),
-                        dirs::video_dir(),
-                    ),
-                ]
-                .into_iter()
-                .filter_map(|(icon, label, p)| p.map(|p| (icon, label, p)))
-                .collect();
+                let hidden = hidden_places(app, cx);
+                let places = visible_places(&hidden);
                 if !places.is_empty() || matches!(current_location, Some(Location::RecycleBin)) {
                     if before {
                         col = col.child(collapsed_divider());
@@ -2606,23 +2689,25 @@ fn render_collapsed_sections(
                         active,
                     ));
                 }
-                let rb_active = matches!(current_location, Some(Location::RecycleBin));
-                #[cfg(target_os = "windows")]
-                let rb_shell_tex = windows_theme
-                    .then(|| app.read(cx).shell_recycle_bin_icon())
-                    .flatten();
-                #[cfg(not(target_os = "windows"))]
-                let rb_shell_tex = None;
-                col = col.child(collapsed_virtual_nav_row(
-                    SharedString::from("rail-place-recycle-bin"),
-                    rust_i18n::t!("sidebar_recycle_bin").to_string(),
-                    "trash",
-                    Location::RecycleBin,
-                    rb_shell_tex,
-                    app,
-                    style,
-                    rb_active,
-                ));
+                if !hidden.iter().any(|place| place == RECYCLE_BIN_PLACE) {
+                    let rb_active = matches!(current_location, Some(Location::RecycleBin));
+                    #[cfg(target_os = "windows")]
+                    let rb_shell_tex = windows_theme
+                        .then(|| app.read(cx).shell_recycle_bin_icon())
+                        .flatten();
+                    #[cfg(not(target_os = "windows"))]
+                    let rb_shell_tex = None;
+                    col = col.child(collapsed_virtual_nav_row(
+                        SharedString::from("rail-place-recycle-bin"),
+                        rust_i18n::t!("sidebar_recycle_bin").to_string(),
+                        "trash",
+                        Location::RecycleBin,
+                        rb_shell_tex,
+                        app,
+                        style,
+                        rb_active,
+                    ));
+                }
                 section_has_items = true;
             }
             SectionKind::Bookmarks => {
@@ -3447,46 +3532,8 @@ fn render_section_body(
     } = style;
     match kind {
         SectionKind::Places => {
-            let places: Vec<(&'static str, String, PathBuf)> = [
-                (
-                    "house",
-                    rust_i18n::t!("sidebar_home").to_string(),
-                    dirs::home_dir(),
-                ),
-                (
-                    "monitor",
-                    rust_i18n::t!("sidebar_desktop").to_string(),
-                    dirs::desktop_dir(),
-                ),
-                (
-                    "file-text",
-                    rust_i18n::t!("sidebar_documents").to_string(),
-                    dirs::document_dir(),
-                ),
-                (
-                    "download-simple",
-                    rust_i18n::t!("sidebar_downloads").to_string(),
-                    dirs::download_dir(),
-                ),
-                (
-                    "image",
-                    rust_i18n::t!("sidebar_pictures").to_string(),
-                    dirs::picture_dir(),
-                ),
-                (
-                    "music-notes",
-                    rust_i18n::t!("sidebar_music").to_string(),
-                    dirs::audio_dir(),
-                ),
-                (
-                    "film-strip",
-                    rust_i18n::t!("sidebar_videos").to_string(),
-                    dirs::video_dir(),
-                ),
-            ]
-            .into_iter()
-            .filter_map(|(icon, label, p)| p.map(|p| (icon, label, p)))
-            .collect();
+            let hidden = hidden_places(app, cx);
+            let places = visible_places(&hidden);
             for (icon, label, path) in places {
                 let active = current.is_some_and(|c| c == path.as_path());
                 let shell_tex = sidebar_shell_tex(app, &path, windows_theme, cx);
@@ -3501,23 +3548,25 @@ fn render_section_body(
                     active,
                 ));
             }
-            let rb_active = matches!(current_location, Some(Location::RecycleBin));
-            #[cfg(target_os = "windows")]
-            let rb_shell_tex = windows_theme
-                .then(|| app.read(cx).shell_recycle_bin_icon())
-                .flatten();
-            #[cfg(not(target_os = "windows"))]
-            let rb_shell_tex = None;
-            col = col.child(virtual_nav_row(
-                SharedString::from("place-recycle-bin"),
-                rust_i18n::t!("sidebar_recycle_bin").to_string(),
-                "trash",
-                Location::RecycleBin,
-                rb_shell_tex,
-                app,
-                style,
-                rb_active,
-            ));
+            if !hidden.iter().any(|place| place == RECYCLE_BIN_PLACE) {
+                let rb_active = matches!(current_location, Some(Location::RecycleBin));
+                #[cfg(target_os = "windows")]
+                let rb_shell_tex = windows_theme
+                    .then(|| app.read(cx).shell_recycle_bin_icon())
+                    .flatten();
+                #[cfg(not(target_os = "windows"))]
+                let rb_shell_tex = None;
+                col = col.child(virtual_nav_row(
+                    SharedString::from("place-recycle-bin"),
+                    rust_i18n::t!("sidebar_recycle_bin").to_string(),
+                    "trash",
+                    Location::RecycleBin,
+                    rb_shell_tex,
+                    app,
+                    style,
+                    rb_active,
+                ));
+            }
         }
         SectionKind::Bookmarks => {
             let bookmarks: Vec<(String, PathBuf)> = app
@@ -4281,6 +4330,11 @@ fn section_header(
     );
     let menu_kind = section.kind.clone();
     let menu_collapsed = section.collapsed;
+    let menu_hidden = if section.kind == SectionKind::Places {
+        hidden_places(app, cx)
+    } else {
+        Vec::new()
+    };
     let hdr_group = SharedString::from(format!("sidebar-sec-hdr-{idx}"));
     let add_tag_app = app.clone();
     let add_tag_tooltip = rust_i18n::t!("ctx_new_tag").to_string();
@@ -4390,17 +4444,30 @@ fn section_header(
                 });
             })
         })
-        .context_menu(move |menu, _window, _cx| {
-            sidebar_context_menu(menu, idx, section_count, menu_kind.clone(), menu_collapsed)
+        .context_menu(move |menu, window, cx| {
+            sidebar_context_menu(
+                menu,
+                idx,
+                section_count,
+                menu_kind.clone(),
+                menu_collapsed,
+                menu_hidden.clone(),
+                window,
+                cx,
+            )
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sidebar_context_menu(
     menu: PopupMenu,
     idx: usize,
     section_count: usize,
     kind: SectionKind,
     collapsed: bool,
+    hidden_places: Vec<String>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu
         .menu(
@@ -4426,6 +4493,25 @@ pub(crate) fn sidebar_context_menu(
         menu = menu.menu(
             rust_i18n::t!("sidebar_move_down"),
             Box::new(SidebarMoveSectionDown { index: idx }),
+        );
+    }
+    if kind == SectionKind::Places {
+        // Each place can be shown or hidden on its own (#93).
+        menu = menu.separator().submenu(
+            rust_i18n::t!("sidebar_show_places"),
+            window,
+            cx,
+            move |menu, _, _| {
+                place_keys().into_iter().fold(menu, |menu, (key, label)| {
+                    menu.menu_with_check(
+                        label,
+                        !hidden_places.iter().any(|place| place == key),
+                        Box::new(SidebarTogglePlace {
+                            place: key.to_string(),
+                        }),
+                    )
+                })
+            },
         );
     }
     menu = menu.separator().menu(
