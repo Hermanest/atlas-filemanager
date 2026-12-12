@@ -405,6 +405,9 @@ view_list: "Lista"
 view_columns: "Colunas"
 view_tree: "Árvore"
 ctx_view: "Exibir"
+ctx_sort_by: "Classificar por"
+ctx_sort_ascending: "Crescente"
+ctx_sort_descending: "Decrescente"
 view_icons_xl: "Ícones extra grandes"
 view_icons_large: "Ícones grandes"
 view_icons_medium: "Ícones médios"
@@ -1219,3 +1222,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Classificação padrão"
+sp_default_sort_desc: "Ordem para pastas sem uma salva. Manter segue a pasta anterior."
+sp_sort_keep: "Manter"

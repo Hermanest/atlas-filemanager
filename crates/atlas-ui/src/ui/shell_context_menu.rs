@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use atlas_model::ext_model::CommandRef;
+use atlas_model::file_entry::{SortColumn, SortDir};
 use atlas_model::settings::ViewMode;
 
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
@@ -49,6 +50,8 @@ const VIEW_GROUP: u32 = u32::MAX - 1;
 const NEW_GROUP: u32 = u32::MAX - 2;
 const PASTE_LINK_GROUP: u32 = u32::MAX - 3;
 const TAGS_GROUP: u32 = u32::MAX - 4;
+/// "Sort by" in the background menu, for every view (#88).
+const SORT_GROUP: u32 = u32::MAX - 5;
 
 /// One open cascading flyout submenu panel anchored beside its parent item.
 #[derive(Clone, Debug)]
@@ -463,6 +466,43 @@ const ATLAS_ITEMS_BACKGROUND: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::SelectAll, false),
 ];
 
+/// One entry of the "Sort by" group: a column, or a direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortChoice {
+    Column(SortColumn),
+    Dir(SortDir),
+}
+
+const SORT_CHOICES: [SortChoice; 6] = [
+    SortChoice::Column(SortColumn::Name),
+    SortChoice::Column(SortColumn::Modified),
+    SortChoice::Column(SortColumn::Size),
+    SortChoice::Column(SortColumn::Extension),
+    SortChoice::Dir(SortDir::Asc),
+    SortChoice::Dir(SortDir::Desc),
+];
+
+impl SortChoice {
+    fn label(self) -> String {
+        match self {
+            Self::Column(SortColumn::Name) => rust_i18n::t!("column_name"),
+            Self::Column(SortColumn::Modified) => rust_i18n::t!("column_modified"),
+            Self::Column(SortColumn::Size) => rust_i18n::t!("column_size"),
+            Self::Column(SortColumn::Extension | SortColumn::Kind) => rust_i18n::t!("column_type"),
+            Self::Dir(SortDir::Asc) => rust_i18n::t!("ctx_sort_ascending"),
+            Self::Dir(SortDir::Desc) => rust_i18n::t!("ctx_sort_descending"),
+        }
+        .to_string()
+    }
+
+    fn is_active(self, (col, dir): &(SortColumn, SortDir)) -> bool {
+        match self {
+            Self::Column(choice) => choice == *col,
+            Self::Dir(choice) => choice == *dir,
+        }
+    }
+}
+
 /// A logical (non-element) row, recomputed each frame and shared by the renderer
 /// and the keyboard handler so selection indices always agree.
 #[derive(Clone)]
@@ -496,6 +536,11 @@ enum CtxRow {
         active: bool,
         depth: u8,
     },
+    Sort {
+        choice: SortChoice,
+        active: bool,
+        depth: u8,
+    },
     Tag {
         id: atlas_model::tag_cache::TagId,
         name: String,
@@ -524,6 +569,7 @@ impl CtxRow {
                 | CtxRow::Native { .. }
                 | CtxRow::DesktopApp { .. }
                 | CtxRow::View { .. }
+                | CtxRow::Sort { .. }
                 | CtxRow::Tag { .. }
                 | CtxRow::TagCreate { .. }
         ) || {
@@ -859,6 +905,7 @@ impl App {
                             for f in &m.flyouts {
                                 let special = f.id == OPEN_WITH_GROUP
                                     || f.id == VIEW_GROUP
+                                    || f.id == SORT_GROUP
                                     || f.id == NEW_GROUP
                                     || f.id == PASTE_LINK_GROUP
                                     || f.id == TAGS_GROUP;
@@ -902,6 +949,7 @@ impl App {
                                 });
                                 if sub != OPEN_WITH_GROUP
                                     && sub != VIEW_GROUP
+                                    && sub != SORT_GROUP
                                     && sub != NEW_GROUP
                                     && sub != PASTE_LINK_GROUP
                                     && sub != TAGS_GROUP
@@ -1085,6 +1133,16 @@ impl App {
                     disabled: false,
                     is_default: false,
                 });
+                rows.push(CtxRow::Native {
+                    id: SORT_GROUP,
+                    title: rust_i18n::t!("ctx_sort_by").to_string(),
+                    icon: None,
+                    depth: 0,
+                    submenu: true,
+                    expanded: active_root_flyout == Some(SORT_GROUP),
+                    disabled: false,
+                    is_default: false,
+                });
                 #[cfg(windows)]
                 if !state.shell_new_templates.is_empty() {
                     rows.push(CtxRow::Native {
@@ -1239,6 +1297,19 @@ impl App {
                         depth: 0,
                     });
                 }
+                let sort = self.focused_sort();
+                for choice in SORT_CHOICES {
+                    cand_titles.push(format!(
+                        "{} {}",
+                        rust_i18n::t!("ctx_sort_by"),
+                        choice.label()
+                    ));
+                    cands.push(CtxRow::Sort {
+                        choice,
+                        active: choice.is_active(&sort),
+                        depth: 0,
+                    });
+                }
                 #[cfg(windows)]
                 for (index, tpl) in state.shell_new_templates.iter().enumerate() {
                     cand_titles.push(format!(
@@ -1335,6 +1406,20 @@ impl App {
                 rows.push(CtxRow::View {
                     preset: *preset,
                     active: *preset == current_view,
+                    depth: 1,
+                });
+            }
+            return rows;
+        }
+        if group_id == SORT_GROUP {
+            let sort = self.focused_sort();
+            for choice in SORT_CHOICES {
+                if choice == SortChoice::Dir(SortDir::Asc) {
+                    rows.push(CtxRow::Separator);
+                }
+                rows.push(CtxRow::Sort {
+                    choice,
+                    active: choice.is_active(&sort),
                     depth: 1,
                 });
             }
@@ -1453,6 +1538,8 @@ impl App {
                         Some(MenuIcon::Theme(AtlasIcon::Grid))
                     } else if *id == VIEW_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Eye))
+                    } else if *id == SORT_GROUP {
+                        Some(MenuIcon::Theme(AtlasIcon::SortAscending))
                     } else if *id == PASTE_LINK_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Clipboard))
                     } else if *id == TAGS_GROUP {
@@ -1487,6 +1574,23 @@ impl App {
                     }
                     .into();
                     item.icon = Some(MenuIcon::Theme(preset.icon()));
+                    item.depth = 0;
+                    item.emphasized = *active;
+                    if *active {
+                        item.shortcut = Some("\u{2713}".into());
+                    }
+                }
+                CtxRow::Sort {
+                    choice,
+                    active,
+                    depth,
+                } => {
+                    item.label = if *depth == 0 && !is_flyout {
+                        format!("{} {}", rust_i18n::t!("ctx_sort_by"), choice.label())
+                    } else {
+                        choice.label()
+                    }
+                    .into();
                     item.depth = 0;
                     item.emphasized = *active;
                     if *active {
@@ -1615,6 +1719,7 @@ impl App {
                         });
                     }
                 } else if id != VIEW_GROUP
+                    && id != SORT_GROUP
                     && id != NEW_GROUP
                     && id != PASTE_LINK_GROUP
                     && id != TAGS_GROUP
@@ -2427,6 +2532,7 @@ impl App {
                 self.run_ctx_desktop_app(&app, cx);
             }
             CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
+            CtxRow::Sort { choice, .. } => self.run_ctx_sort(*choice, cx),
             CtxRow::Tag { id, assigned, .. } => self.toggle_ctx_tag(*id, *assigned, cx),
             CtxRow::TagCreate { .. } => self.open_ctx_create_tag(cx),
             #[cfg(windows)]
@@ -2502,6 +2608,24 @@ impl App {
             None => self.set_pane_view_mode(pane, preset.view_mode()),
         };
         cx.notify();
+    }
+
+    fn run_ctx_sort(&mut self, choice: SortChoice, cx: &mut Context<Self>) {
+        self.close_ctx_menu(cx);
+        let (col, dir) = self.focused_sort();
+        let (col, dir) = match choice {
+            SortChoice::Column(col) => (col, dir),
+            SortChoice::Dir(dir) => (col, dir),
+        };
+        self.process_actions([Action::SetSort { col, dir }]);
+        cx.notify();
+    }
+
+    /// Sort column and direction of the focused pane.
+    fn focused_sort(&self) -> (SortColumn, SortDir) {
+        self.tab_data_for(self.state.focused_tile)
+            .map(|tab| (tab.sort_col.clone(), tab.sort_dir.clone()))
+            .unwrap_or_default()
     }
 
     fn toggle_ctx_tag(
@@ -2964,10 +3088,10 @@ impl App {
             cx.notify();
             return;
         }
-        if id == VIEW_GROUP {
+        if id == VIEW_GROUP || id == SORT_GROUP {
             if let Some(menu) = self.ctx_menu.as_mut() {
-                if !menu.expanded.remove(&VIEW_GROUP) {
-                    menu.expanded.insert(VIEW_GROUP);
+                if !menu.expanded.remove(&id) {
+                    menu.expanded.insert(id);
                 }
                 menu.scroll_to_selected = true;
             }
@@ -3498,6 +3622,25 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_group_checks_the_current_column_and_direction() {
+        let current = (SortColumn::Modified, SortDir::Desc);
+        let checked: Vec<_> = SORT_CHOICES
+            .into_iter()
+            .filter(|choice| choice.is_active(&current))
+            .collect();
+        assert_eq!(
+            checked,
+            [
+                SortChoice::Column(SortColumn::Modified),
+                SortChoice::Dir(SortDir::Desc)
+            ]
+        );
+        // Kind and Extension both read as "Type".
+        assert!(SortChoice::Column(SortColumn::Extension)
+            .is_active(&(SortColumn::Extension, SortDir::Asc)));
+    }
 
     #[test]
     fn view_presets_round_trip_and_snap_grid_sizes() {

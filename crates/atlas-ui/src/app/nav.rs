@@ -454,6 +454,10 @@ impl App {
         } else {
             None
         };
+        // Folders with no remembered order take the default sort, if one is set (#88).
+        let default_sort = matches!(loc, Location::Directory(_))
+            .then(|| self.state.settings.default_sort.clone())
+            .flatten();
         let sticky_search = self.state.settings.filter_sticky
             && self
                 .tab_data_for(tab_id)
@@ -516,6 +520,9 @@ impl App {
                 }
                 pane.sort_col = pref.sort_col;
                 pane.sort_dir = pref.sort_dir;
+            } else if let Some((col, dir)) = default_sort {
+                pane.sort_col = col;
+                pane.sort_dir = dir;
             }
         }
         if let Some((to_back, len, clear_forward)) = history_sync {

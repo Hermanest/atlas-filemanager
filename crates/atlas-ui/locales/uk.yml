@@ -405,6 +405,9 @@ view_list: "Список"
 view_columns: "Стовпці"
 view_tree: "Дерево"
 ctx_view: "Вигляд"
+ctx_sort_by: "Сортувати за"
+ctx_sort_ascending: "За зростанням"
+ctx_sort_descending: "За спаданням"
 view_icons_xl: "Величезні значки"
 view_icons_large: "Великі значки"
 view_icons_medium: "Звичайні значки"
@@ -1219,3 +1222,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Сортування за замовчуванням"
+sp_default_sort_desc: "Порядок для тек без збереженого. «Зберегти» бере порядок попередньої теки."
+sp_sort_keep: "Зберегти"

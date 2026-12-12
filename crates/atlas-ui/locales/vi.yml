@@ -412,6 +412,9 @@ view_list: "Danh sách"
 view_columns: "Cột"
 view_tree: "Cây thư mục"
 ctx_view: "Xem"
+ctx_sort_by: "Sắp xếp theo"
+ctx_sort_ascending: "Tăng dần"
+ctx_sort_descending: "Giảm dần"
 view_icons_xl: "Biểu tượng cực lớn"
 view_icons_large: "Biểu tượng lớn"
 view_icons_medium: "Biểu tượng vừa"
@@ -1266,3 +1269,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Sắp xếp mặc định"
+sp_default_sort_desc: "Thứ tự cho thư mục chưa lưu thứ tự. Giữ nguyên theo thư mục trước."
+sp_sort_keep: "Giữ nguyên"

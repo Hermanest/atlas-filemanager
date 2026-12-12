@@ -405,6 +405,9 @@ view_list: "Lista"
 view_columns: "Kolumner"
 view_tree: "Träd"
 ctx_view: "Visa"
+ctx_sort_by: "Sortera efter"
+ctx_sort_ascending: "Stigande"
+ctx_sort_descending: "Fallande"
 view_icons_xl: "Extra stora ikoner"
 view_icons_large: "Stora ikoner"
 view_icons_medium: "Medelstora ikoner"
@@ -1219,3 +1222,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Standardsortering"
+sp_default_sort_desc: "Ordning för mappar utan sparad ordning. Behåll följer föregående mapp."
+sp_sort_keep: "Behåll"

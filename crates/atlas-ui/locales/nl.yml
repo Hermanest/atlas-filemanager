@@ -405,6 +405,9 @@ view_list: "Lijst"
 view_columns: "Kolommen"
 view_tree: "Boomstructuur"
 ctx_view: "Beeld"
+ctx_sort_by: "Sorteren op"
+ctx_sort_ascending: "Oplopend"
+ctx_sort_descending: "Aflopend"
 view_icons_xl: "Extra grote pictogrammen"
 view_icons_large: "Grote pictogrammen"
 view_icons_medium: "Middelgrote pictogrammen"
@@ -1219,3 +1222,6 @@ op_creating_symlinks: Creating symbolic links
 symlink_privilege_error: Creating symbolic links on Windows requires Developer Mode or Administrator privileges.
 ctx_paste_as: Paste as
 ctx_new_tag: New tag...
+sp_default_sort: "Standaardsortering"
+sp_default_sort_desc: "Volgorde voor mappen zonder opgeslagen volgorde. Behouden volgt de vorige map."
+sp_sort_keep: "Behouden"
