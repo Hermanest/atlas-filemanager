@@ -22,7 +22,7 @@ use gpui::{
     div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection, SharedString,
     Window,
 };
-use gpui_component::{h_flex, v_flex, ActiveTheme};
+use gpui_component::{h_flex, v_flex, ActiveTheme, ElementExt as _};
 use std::path::PathBuf;
 
 /// A small clickable glyph in the tab toolbar, bound to an `App` mutation.
@@ -183,6 +183,44 @@ pub(crate) fn zone_recorder(
     move |bounds, _window, cx| {
         crate::perf::count("prepaint.zone");
         view.read(cx).push_pane_zone(pane_id, bounds);
+    }
+}
+
+/// Rest on the collapsed rail this long before it peeks open.
+const PEEK_OPEN: std::time::Duration = std::time::Duration::from_millis(280);
+/// Grace after leaving the peek, so a brief slip past its edge doesn't close it.
+const PEEK_CLOSE: std::time::Duration = std::time::Duration::from_millis(220);
+
+impl App {
+    fn sidebar_rail_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.schedule_sidebar_peek(true, PEEK_OPEN, cx);
+        } else if !self.sidebar_peek {
+            self.sidebar_peek_task = None;
+        }
+    }
+
+    fn sidebar_peek_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.sidebar_peek_task = None;
+        } else {
+            self.schedule_sidebar_peek(false, PEEK_CLOSE, cx);
+        }
+    }
+
+    fn schedule_sidebar_peek(
+        &mut self,
+        open: bool,
+        after: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_peek_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |this, cx| {
+                this.process_actions([Action::SetSidebarPeek(open)]);
+                cx.notify();
+            });
+        }));
     }
 }
 
@@ -524,7 +562,12 @@ impl Render for App {
                 let width = width_sample.value;
                 self.sidebar_width_animating = width_sample.is_active;
                 self.sidebar_render_width = Some(width);
-                let visual_collapsed = width < (collapsed_width + expanded_width) * 0.5;
+                // A peek floats the full sidebar over the content; the rail keeps
+                // its place, so nothing beside it reflows (#80).
+                let peek = self.sidebar_peek
+                    && self.state.settings.sidebar_collapsed
+                    && !width_sample.is_active;
+                let visual_collapsed = !peek && width < (collapsed_width + expanded_width) * 0.5;
                 let layout_flipped = visual_collapsed != self.sidebar_visual_collapsed;
                 self.sidebar_visual_collapsed = visual_collapsed;
                 let panel = if let Some(panel) = &self.sidebar_panel {
@@ -564,14 +607,35 @@ impl Render for App {
                 } else {
                     backdrop_tint(cx.theme().secondary, 0.10)
                 };
+                let collapsed = self.state.settings.sidebar_collapsed;
+                let rail_drag_target = (collapsed && !peek).then(|| {
+                    crate::ui::drag_hover::drag_hover_recorder(
+                        crate::ui::drag_hover::DragHoverId::Sidebar("rail-peek".into()),
+                        crate::ui::drag_hover::DragHoverKind::Nav,
+                        crate::ui::drag_hover::DragHoverCommand::Process(Action::SetSidebarPeek(
+                            true,
+                        )),
+                        &cx.entity(),
+                    )
+                });
                 let shell = div()
+                    .id("sidebar-shell")
+                    .relative()
                     .w(px(width))
                     .h_full()
                     .flex_none()
-                    .overflow_hidden()
+                    .when(!peek, |s| s.overflow_hidden())
                     // Glass: the sidebar sits directly on the blurred window canvas.
                     .when(is_glass, |s| s.bg(gpui::transparent_black()))
-                    .when(!is_glass, |s| s.rounded(cx.theme().radius_lg).bg(panel_bg));
+                    .when(!is_glass, |s| s.rounded(cx.theme().radius_lg).bg(panel_bg))
+                    .when(collapsed && !peek, |s| {
+                        s.on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                            this.sidebar_rail_hover(*hovered, cx);
+                        }))
+                    })
+                    // Dragging files onto the rail opens it too, so the
+                    // Dropzone stays reachable while collapsed.
+                    .when_some(rail_drag_target, |s, record| s.on_prepaint_child(record));
                 // Keep the expensive sidebar tree, hitboxes, and paint commands
                 // retained while its fingerprint and bounds are unchanged.
                 let panel =
@@ -583,7 +647,40 @@ impl Render for App {
                 } else {
                     width.max(expanded_width)
                 };
-                let content = div().w(px(content_width)).h_full().flex_none().child(panel);
+                let content = if peek {
+                    // The panel's own fill is a tint meant for the window canvas;
+                    // floating over files it must be solid.
+                    let mut peek_bg = cx.theme().popover;
+                    peek_bg.alpha = 1.0;
+                    gpui::deferred(
+                        div()
+                            .id("sidebar-peek")
+                            .occlude()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(expanded_width))
+                            .h_full()
+                            .rounded(cx.theme().radius_lg)
+                            .bg(peek_bg)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .shadow_lg()
+                            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                                this.sidebar_peek_hover(*hovered, cx);
+                            }))
+                            .child(panel),
+                    )
+                    .priority(1usize)
+                    .into_any_element()
+                } else {
+                    div()
+                        .w(px(content_width))
+                        .h_full()
+                        .flex_none()
+                        .child(panel)
+                        .into_any_element()
+                };
                 crate::ui::layout_region::layout_region("sidebar", shell.child(content))
                     .into_any_element()
             });

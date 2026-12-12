@@ -978,6 +978,8 @@ impl App {
             sidebar_width_dirty: true,
             sidebar_render_width: None,
             sidebar_visual_collapsed: false,
+            sidebar_peek: false,
+            sidebar_peek_task: None,
             sidebar_width_animating: false,
             #[cfg(windows)]
             hwnd: hwnd_opt,
