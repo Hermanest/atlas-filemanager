@@ -167,6 +167,8 @@ Signed native repositories for APT, DNF, Pacman, and Zypper, plus AUR, AppImage,
 curl -fsSL https://neondeex.github.io/atlas-filemanager/install-linux.sh | sudo bash
 ```
 
+If you installed Atlas with this script, your normal system update migrates `atlas` to `atlas-filemanager`. On Debian and Ubuntu, run `sudo apt update && sudo apt upgrade`. On Arch, run `sudo pacman -Syu` and confirm the replacement. The command to open the app is still `atlas`.
+
 ```bash
 # Arch Linux (AUR)
 paru -S atlas-filemanager-bin

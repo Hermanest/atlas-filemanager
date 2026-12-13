@@ -27,6 +27,27 @@ def verify_assets(directory):
             raise ValueError(f"Missing or invalid checksum for {package.name}")
 
 
+def build_apt_transition(pool):
+    # APT upgrades by package name. This empty package pulls in the renamed package.
+    # Version 1.0 can coexist with the published atlas-filemanager, which breaks atlas < 1.0.
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        control = root / "DEBIAN/control"
+        control.parent.mkdir()
+        control.write_text(
+            "Package: atlas\n"
+            "Version: 1.0\n"
+            "Architecture: all\n"
+            "Section: oldlibs\n"
+            "Priority: optional\n"
+            "Maintainer: Atlas contributors <neondeex@users.noreply.github.com>\n"
+            "Depends: atlas-filemanager\n"
+            "Description: Transitional package for Atlas File Manager\n",
+            encoding="utf-8",
+        )
+        run("dpkg-deb", "--root-owner-group", "--build", root, pool / "atlas_1.0_all.deb")
+
+
 def build(artifacts, output, base_url, fingerprint):
     if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._~/-]*)?", base_url):
         raise ValueError("Repository URL must be HTTPS without query, fragment or whitespace")
@@ -65,6 +86,8 @@ def build(artifacts, output, base_url, fingerprint):
             raise ValueError(f"No packages matching {pattern}")
         for package in packages:
             shutil.copy2(package, destination / package.name)
+    if any(artifacts.glob("atlas-filemanager_*_amd64.deb")):
+        build_apt_transition(pool)
     index_dir = apt / "dists/stable/main/binary-amd64"
     index_dir.mkdir(parents=True)
     index = run("apt-ftparchive", "packages", "pool", cwd=apt, stdout=subprocess.PIPE).stdout

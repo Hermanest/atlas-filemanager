@@ -3,6 +3,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,17 @@ class ReleaseMetadataTests(unittest.TestCase):
             package.write_bytes(b"tampered")
             with self.assertRaises(ValueError):
                 repository.verify_assets(output)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "requires dpkg-deb")
+    def test_apt_transition_retains_the_old_name_and_depends_on_the_new_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pool = Path(directory)
+            repository.build_apt_transition(pool)
+            package = pool / "atlas_1.0_all.deb"
+            control = subprocess.check_output(["dpkg-deb", "--field", package], text=True)
+            self.assertIn("Package: atlas\n", control)
+            self.assertIn("Version: 1.0\n", control)
+            self.assertIn("Depends: atlas-filemanager\n", control)
 
     def test_private_beta_points_to_its_run_without_claiming_a_public_release(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -148,11 +160,16 @@ class ReleaseMetadataTests(unittest.TestCase):
 
 
 class InstallerTests(unittest.TestCase):
-    def run_installer(self, os_release, *args, env=None):
+    def run_installer(self, os_release, *args, env=None, terminal_input=None):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "os-release"
             path.write_text(os_release)
-            return subprocess.run(["bash", str(SCRIPTS / "install-linux.sh"), *args],
+            installer = SCRIPTS / "install-linux.sh"
+            command = ["bash", str(installer), *args]
+            if terminal_input is not None:
+                pipeline = f"cat {shlex.quote(str(installer))} | {shlex.join(['bash', '-s', '--', *args])}"
+                command = ["script", "-qec", pipeline, "/dev/null"]
+            return subprocess.run(command, input=terminal_input, timeout=15,
                                   env=dict(os.environ, ATLAS_OS_RELEASE=str(path), **(env or {})),
                                   capture_output=True, text=True)
 
@@ -169,6 +186,37 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("priority=50", installer)
         self.assertIn("[atlas-filemanager]", installer)
         self.assertNotIn("[atlas]\nname=", installer)
+
+    @unittest.skipIf(os.geteuid() == 0, "privileged commands must go through the sudo mock")
+    @unittest.skipUnless(shutil.which("script"), "requires util-linux script")
+    def test_piped_arch_installer_reads_pacman_confirmations_from_the_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory)
+            mocks = {
+                "curl": '#!/bin/bash\nwhile (($#)); do if [[ $1 == -o ]]; then echo public-key > "$2"; exit 0; fi; shift; done\n',
+                "gpg": f'#!/bin/bash\necho "fpr:::::::::{"A" * 40}:"\n',
+                "pacman-key": "#!/bin/bash\nexit 0\n",
+                "sudo": '#!/bin/bash\nif [[ $1 == pacman ]]; then exec "$@"; fi\n',
+                "pacman": '''#!/bin/bash
+case "$1" in
+  -Sl) echo 'atlas atlas-filemanager 0.3.0-1' ;;
+  -Sy) [[ -t 0 ]] ;;
+  -Syu)
+    [[ -t 0 && $2 == --needed && $3 == atlas/atlas-filemanager ]] || exit 1
+    read -r replace && read -r proceed && [[ $replace == y && $proceed == s ]]
+    ;;
+esac
+''',
+            }
+            for name, content in mocks.items():
+                (tools / name).write_text(content)
+                (tools / name).chmod(0o755)
+            result = self.run_installer(
+                "ID=arch\n", "--repo-url", "https://example.com/atlas", "--fingerprint", "A" * 40,
+                env={"PATH": str(tools) + ":" + os.environ["PATH"]}, terminal_input="y\ns\n",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Atlas installed.", result.stdout)
 
     @unittest.skipIf(os.geteuid() == 0, "privileged commands must go through the sudo mock")
     def test_dnf_installs_the_build_the_atlas_repository_serves(self):

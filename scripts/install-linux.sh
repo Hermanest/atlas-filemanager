@@ -59,6 +59,12 @@ if ((EUID != 0)); then
   command -v sudo >/dev/null || fail 'Run with administrator privileges or install sudo.'
   privileged=(sudo)
 fi
+pacman_input=0
+if [[ $manager == pacman && ! -t 0 ]]; then
+  # In `curl ... | bash`, stdin carries the script. Pacman's questions use the terminal.
+  { exec {pacman_input}</dev/tty; } 2>/dev/null ||
+    fail 'Arch installation needs an interactive terminal for pacman confirmations.'
+fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 mkdir -m700 "$scratch/gnupg"
@@ -157,10 +163,10 @@ EOF
     if ! grep -Eq '^Include[[:space:]]*=[[:space:]]*/etc/pacman.d/atlas.conf[[:space:]]*$' /etc/pacman.conf; then
       printf '\nInclude = /etc/pacman.d/atlas.conf\n' | "${privileged[@]}" tee -a /etc/pacman.conf >/dev/null
     fi
-    "${privileged[@]}" pacman -Sy
+    "${privileged[@]}" pacman -Sy <&"$pacman_input"
     package=atlas-filemanager
     pacman -Sl atlas 2>/dev/null | awk '{print $2}' | grep -qx "$package" || package=atlas
     # Arch does not support partial upgrades: the install upgrades the system too.
-    "${privileged[@]}" pacman -Syu --needed "atlas/$package" ;;
+    "${privileged[@]}" pacman -Syu --needed "atlas/$package" <&"$pacman_input" ;;
 esac
 echo 'Atlas installed. Future updates come through your native package manager.'
