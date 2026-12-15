@@ -525,6 +525,168 @@ fn load_warm_preloaded(
     }
 }
 
+/// Where a new main window opens: cascaded off an open Atlas window (this
+/// process's frontmost one, else the one that spawned this process), else the
+/// placement saved at the last close, else `None` (caller centers it).
+fn restored_window_bounds(cx: &mut GpuiApp) -> Option<WindowBounds> {
+    let open_window = cx
+        .window_stack()
+        .and_then(|stack| stack.first().copied())
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.windows().last().copied())
+        .and_then(|handle| {
+            cx.update_window(handle, |_, window, _| window.window_bounds())
+                .ok()
+        });
+    open_window
+        .or_else(parent_window_bounds)
+        .and_then(|from| cascade_from(cx, from))
+        .or_else(|| saved_window_bounds(cx))
+}
+
+const CASCADE_ENV: &str = "ATLAS_CASCADE_FROM";
+
+/// Placement of the window the user last had in front, as `x,y,w,h,maximized`.
+static LAST_PLACEMENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Remember the active window's placement so a window opened from it, which may
+/// be a separate process, can cascade from it. Called while rendering.
+pub(crate) fn note_window_placement(window: &gpui::Window) {
+    if !window.is_window_active() {
+        return;
+    }
+    let (b, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+    };
+    let value = format!(
+        "{},{},{},{},{}",
+        f32::from(b.origin.x),
+        f32::from(b.origin.y),
+        f32::from(b.size.width),
+        f32::from(b.size.height),
+        u8::from(maximized)
+    );
+    if let Ok(mut last) = LAST_PLACEMENT.lock() {
+        *last = Some(value);
+    }
+}
+
+/// Hand this window's placement to a process about to open a new window.
+pub(crate) fn pass_window_placement(command: &mut std::process::Command) {
+    match LAST_PLACEMENT.lock().ok().and_then(|last| last.clone()) {
+        Some(value) => command.env(CASCADE_ENV, value),
+        None => command.env_remove(CASCADE_ENV),
+    };
+}
+
+fn parent_window_bounds() -> Option<WindowBounds> {
+    let value = std::env::var(CASCADE_ENV).ok()?;
+    let n: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+    let [x, y, w, h, maximized] = n[..] else {
+        return None;
+    };
+    let bounds = gpui::Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)));
+    Some(if maximized != 0. {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
+/// One axis of the cascade: step forward, or back when that would leave the
+/// display, and always keep the window inside `[low, high]` when it fits.
+fn cascade_axis(pos: f32, len: f32, low: f32, high: f32) -> f32 {
+    const STEP: f32 = 48.;
+    let next = if pos + STEP + len > high {
+        pos - STEP
+    } else {
+        pos + STEP
+    };
+    next.min(high - len).max(low)
+}
+
+/// Same size as `from`, shifted 48 px right and down so its title bar stays
+/// clickable. Near the right/bottom edge it shifts left/up instead, and it is
+/// always kept wholly on the display holding `from`.
+fn cascade_from(cx: &GpuiApp, from: WindowBounds) -> Option<WindowBounds> {
+    let (bounds, maximized) = match from {
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+    };
+    let (x, y, w, h) = (
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    );
+    // The display holding most of the window decides which edges to avoid.
+    let overlap = |d: &std::rc::Rc<dyn gpui::PlatformDisplay>| {
+        let o = d.bounds().intersect(&bounds);
+        f32::from(o.size.width) * f32::from(o.size.height)
+    };
+    let displays = cx.displays();
+    let area = displays
+        .iter()
+        .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?
+        .bounds();
+    let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
+    let (right, bottom) = (
+        left + f32::from(area.size.width),
+        top + f32::from(area.size.height),
+    );
+    let cascaded = gpui::Bounds::new(
+        gpui::point(
+            px(cascade_axis(x, w, left, right)),
+            px(cascade_axis(y, h, top, bottom)),
+        ),
+        bounds.size,
+    );
+    Some(if maximized {
+        WindowBounds::Maximized(cascaded)
+    } else {
+        WindowBounds::Windowed(cascaded)
+    })
+}
+
+/// Placement saved at the last close, or `None` (first run, or the saved spot is
+/// no longer on any connected display, e.g. an unplugged monitor).
+fn saved_window_bounds(cx: &GpuiApp) -> Option<WindowBounds> {
+    let saved = atlas_core::util::config::load_window_state()?;
+    let bounds = gpui::Bounds::new(
+        gpui::point(px(saved.x), px(saved.y)),
+        size(px(saved.width.max(900.)), px(saved.height.max(560.))),
+    );
+    // The title bar must be reachable, or the window could not be dragged back.
+    let title_bar = gpui::Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
+    let reachable = cx.displays().iter().any(|display| {
+        let visible = display.bounds().intersect(&title_bar);
+        f32::from(visible.size.width) >= 100. && f32::from(visible.size.height) >= 20.
+    });
+    reachable.then_some(if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
+fn save_window_placement(window: &gpui::Window) {
+    use atlas_core::util::config::{save_window_state, WindowState};
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+        // Fullscreen is not restored; remember the normal size instead.
+        WindowBounds::Fullscreen(b) => (b, false),
+    };
+    save_window_state(&WindowState {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        maximized,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_atlas_window(
     cx: &mut GpuiApp,
@@ -568,7 +730,10 @@ fn open_atlas_window(
                 None
             }
         },
-        window_bounds: Some(WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+        window_bounds: Some(
+            restored_window_bounds(cx)
+                .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+        ),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("atlas".to_string()),
         ..Default::default()
@@ -668,7 +833,7 @@ fn open_atlas_window(
         // about to quit, gated by the user's autosave-session setting.
         let weak_app = view.downgrade();
         let closing_app = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             let allowed = closing_app
                 .update(cx, |app, cx| {
                     let allowed = app.close_native_vault(false);
@@ -681,6 +846,9 @@ fn open_atlas_window(
                     allowed
                 })
                 .unwrap_or(true);
+            if allowed && !hidden_preview_lab {
+                save_window_placement(window);
+            }
             #[cfg(windows)]
             if allowed && warm_resident && cx.windows().len() <= 1 {
                 // Trim idle working set shortly after the last window closes so
@@ -744,4 +912,28 @@ fn open_atlas_window(
 #[cfg(feature = "ui-lab")]
 pub fn run_vault_diagnostic(directory: std::path::PathBuf) -> anyhow::Result<()> {
     app::vault::diagnostic::run(directory)
+}
+
+#[cfg(test)]
+mod cascade_tests {
+    use super::cascade_axis;
+
+    #[test]
+    fn steps_forward_when_there_is_room() {
+        assert_eq!(cascade_axis(100., 900., 0., 1920.), 148.);
+    }
+
+    #[test]
+    fn steps_back_near_the_far_edge() {
+        // 1000 + 900 + 48 > 1920, so go back instead.
+        assert_eq!(cascade_axis(1000., 900., 0., 1920.), 952.);
+    }
+
+    #[test]
+    fn stays_inside_the_display() {
+        // Wider than the display: pinned to the near edge.
+        assert_eq!(cascade_axis(10., 1300., 0., 1080.), 0.);
+        // Stepping back would cross the near edge: clamped to it.
+        assert_eq!(cascade_axis(20., 1070., 0., 1080.), 0.);
+    }
 }

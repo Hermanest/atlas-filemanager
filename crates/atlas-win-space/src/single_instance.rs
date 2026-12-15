@@ -35,14 +35,13 @@ const HEADER_OPEN: &str = "OPEN";
 const HEADER_PING: &str = "PING";
 
 /// Return `true` when single-instance handoff must be bypassed (isolated lab,
-/// diagnostic, custom config dir, or tab-transfer runs).
+/// diagnostic, or tab-transfer runs; a custom config dir gets its own pipe).
 pub fn should_bypass() -> bool {
     for var in [
         "ATLAS_NO_SINGLE_INSTANCE",
         "ATLAS_PREVIEW_LAB",
         "ATLAS_CONVERSION_LAB",
         "ATLAS_TAB_TRANSFER_TOKEN",
-        "ATLAS_CONFIG_DIR",
     ] {
         if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
             return true;
@@ -63,6 +62,9 @@ fn pipe_name() -> OsString {
     if let Some(portable) = crate::portable_data_dir() {
         portable.hash(&mut hasher);
     }
+    // Hosts using different config/data roots must not hand windows to each other.
+    std::env::var_os("ATLAS_CONFIG_DIR").hash(&mut hasher);
+    std::env::var_os("ATLAS_DATA_DIR").hash(&mut hasher);
     crate::integration::is_packaged().hash(&mut hasher);
     let tag = hasher.finish();
     OsString::from(format!(r"\\.\pipe\atlas-instance-{tag:016x}"))

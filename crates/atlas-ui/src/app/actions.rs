@@ -2118,6 +2118,7 @@ impl App {
                 let event = ole_clipboard::prepare_transfer_ack(&token)?;
                 let mut command = std::process::Command::new(executable);
                 command.env("ATLAS_TAB_TRANSFER_TOKEN", &token);
+                crate::pass_window_placement(&mut command);
                 command
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -2176,6 +2177,7 @@ impl App {
             cmd.current_dir(dir);
         }
 
+        crate::pass_window_placement(&mut cmd);
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
