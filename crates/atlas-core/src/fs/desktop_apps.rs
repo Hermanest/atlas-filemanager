@@ -372,9 +372,120 @@ pub fn launch_desktop_app(app: &DesktopApp, files: &[PathBuf]) -> std::io::Resul
     Ok(())
 }
 
+/// Updates `[Default Applications]` in an XDG `mimeapps.list` body so that
+/// every MIME type in `mimes` points to `desktop_id`.
+fn update_mimeapps_default_applications(
+    existing: &str,
+    mimes: &[&str],
+    desktop_id: &str,
+) -> String {
+    let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
+    let mut section_start: Option<usize> = None;
+    let mut section_end: usize = lines.len();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == "[Default Applications]" {
+            section_start = Some(idx);
+        } else if section_start.is_some() && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section_end = idx;
+            break;
+        }
+    }
+
+    if let Some(start) = section_start {
+        let mut remaining: Vec<&str> = mimes.to_vec();
+        for line in &mut lines[start + 1..section_end] {
+            let trimmed = line.trim();
+            if let Some((key, _)) = trimmed.split_once('=') {
+                let key_trim = key.trim();
+                if let Some(pos) = remaining.iter().position(|m| *m == key_trim) {
+                    *line = format!("{key_trim}={desktop_id}");
+                    remaining.remove(pos);
+                }
+            }
+        }
+        for mime in remaining {
+            lines.insert(section_end, format!("{mime}={desktop_id}"));
+            section_end += 1;
+        }
+    } else {
+        if !lines.is_empty() && !lines.last().is_some_and(String::is_empty) {
+            lines.push(String::new());
+        }
+        lines.push("[Default Applications]".to_string());
+        for mime in mimes {
+            lines.push(format!("{mime}={desktop_id}"));
+        }
+    }
+
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Sets `app` as the default XDG application for the MIME type(s) of `path`
+/// by updating `~/.config/mimeapps.list`.
+pub fn set_default_app_for_file(app: &DesktopApp, path: &Path) -> std::io::Result<()> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let file_mimes = ext_to_mime_types(ext);
+    if file_mimes.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Unknown file extension for default app association",
+        ));
+    }
+    let matched: Vec<&str> = file_mimes
+        .iter()
+        .copied()
+        .filter(|m| app.mime_types.iter().any(|am| am == m))
+        .collect();
+    let targets: &[&str] = if matched.is_empty() {
+        file_mimes
+    } else {
+        &matched
+    };
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "config directory not found")
+        })?;
+    std::fs::create_dir_all(&config_dir)?;
+    let mimeapps = config_dir.join("mimeapps.list");
+    let existing = std::fs::read_to_string(&mimeapps).unwrap_or_default();
+    let updated = update_mimeapps_default_applications(&existing, targets, &app.id);
+    std::fs::write(&mimeapps, updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_update_mimeapps_default_applications() {
+        let initial = "[Added Associations]\napplication/pdf=firefox.desktop;\n\n[Default Applications]\napplication/pdf=firefox.desktop\ntext/plain=gedit.desktop\n";
+        let updated = update_mimeapps_default_applications(
+            initial,
+            &["application/pdf"],
+            "org.gnome.Evince.desktop",
+        );
+        assert!(updated.contains("application/pdf=org.gnome.Evince.desktop"));
+        assert!(updated.contains("text/plain=gedit.desktop"));
+        assert!(!updated.contains("application/pdf=firefox.desktop\n"));
+
+        let created =
+            update_mimeapps_default_applications("", &["image/png"], "org.gnome.Loupe.desktop");
+        assert_eq!(
+            created,
+            "[Default Applications]\nimage/png=org.gnome.Loupe.desktop\n"
+        );
+    }
 
     #[test]
     fn test_parse_desktop_entry() {

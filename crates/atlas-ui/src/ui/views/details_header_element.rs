@@ -849,7 +849,13 @@ impl Element for DetailsHeaderElement {
                     }
                     HeaderHit::SortMeta(column) => {
                         let sort = sort_for_column(column);
-                        let next = if sort_col_up == sort && sort_dir_up == SortDir::Asc {
+                        let next = if sort_col_up == sort {
+                            if sort_dir_up == SortDir::Asc {
+                                SortDir::Desc
+                            } else {
+                                SortDir::Asc
+                            }
+                        } else if matches!(sort, SortColumn::Modified | SortColumn::Size) {
                             SortDir::Desc
                         } else {
                             SortDir::Asc

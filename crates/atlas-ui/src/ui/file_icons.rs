@@ -143,6 +143,13 @@ impl App {
         kind: &FileKind,
         extension: Option<&str>,
     ) -> FileIcon {
+        if matches!(kind, FileKind::Dir) {
+            if let Some(icon_path) = self.state.settings.custom_folder_icon(path) {
+                if let Some(tex) = self.grid_thumbnail(&icon_path) {
+                    return FileIcon::PreviewTexture(tex);
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         if self.uses_native_icon_for_entry(kind, extension) {
             let tex = if matches!(kind, FileKind::Dir) {
@@ -172,6 +179,13 @@ impl App {
         kind: &FileKind,
         extension: Option<&str>,
     ) -> FileIcon {
+        if matches!(kind, FileKind::Dir) {
+            if let Some(icon_path) = self.state.settings.custom_folder_icon(path) {
+                if let Some(tex) = self.grid_thumbnail(&icon_path) {
+                    return FileIcon::PreviewTexture(tex);
+                }
+            }
+        }
         if let Some(tex) = self.grid_thumbnail(path) {
             return FileIcon::PreviewTexture(tex);
         }
@@ -195,6 +209,14 @@ impl App {
     }
 
     pub(crate) fn maybe_request_file_icon(&mut self, file: &FileIconRef) {
+        if matches!(file.kind, FileKind::Dir) {
+            if let Some(icon_path) = self.state.settings.custom_folder_icon(&file.path) {
+                if !self.thumb_textures.contains_key(&icon_path) {
+                    self.request_thumbnail(&icon_path);
+                }
+                return;
+            }
+        }
         #[cfg(target_os = "windows")]
         if self.uses_native_icon_for_entry(&file.kind, file.extension.as_deref()) {
             if matches!(file.kind, FileKind::Dir) {

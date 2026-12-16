@@ -128,8 +128,122 @@ fn list_drives_internal() -> Vec<DriveInfo> {
     drives.dedup_by(|a, b| a.0.mount_point == b.0.mount_point);
     if cfg!(target_os = "linux") {
         drives = user_visible_linux_mounts(drives);
+        for gvfs in list_gvfs_mounts() {
+            if !drives
+                .iter()
+                .any(|(d, _)| d.mount_point == gvfs.0.mount_point)
+            {
+                drives.push(gvfs);
+            }
+        }
     }
     drives.into_iter().map(|(drive, _)| drive).collect()
+}
+
+/// Format a GVfs mount directory name (e.g. `mtp:host=SAMSUNG_Android_...`)
+/// into a readable sidebar label.
+fn format_gvfs_label(dir_name: &str) -> String {
+    if let Some(rest) = dir_name.strip_prefix("mtp:host=") {
+        let cleaned = percent_decode_simple(rest).replace('_', " ");
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(rest) = dir_name.strip_prefix("gphoto2:host=") {
+        let cleaned = percent_decode_simple(rest).replace('_', " ");
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(rest) = dir_name.strip_prefix("smb-share:") {
+        let mut server = None;
+        let mut share = None;
+        for part in rest.split(',') {
+            if let Some(v) = part.strip_prefix("server=") {
+                server = Some(percent_decode_simple(v));
+            } else if let Some(v) = part.strip_prefix("share=") {
+                share = Some(percent_decode_simple(v));
+            }
+        }
+        if let (Some(s), Some(sh)) = (server, share) {
+            return format!("{sh} ({s})");
+        }
+    }
+    if let Some(rest) = dir_name.strip_prefix("sftp:host=") {
+        let host = rest.split(',').next().unwrap_or(rest);
+        return format!("SFTP ({})", percent_decode_simple(host));
+    }
+    percent_decode_simple(dir_name)
+}
+
+fn percent_decode_simple(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Enumerate mounted GVfs volumes (e.g. MTP Android devices, cameras, SMB/SFTP)
+/// under `$XDG_RUNTIME_DIR/gvfs` on Linux.
+#[cfg(target_os = "linux")]
+fn list_gvfs_mounts() -> Vec<(DriveInfo, String)> {
+    let gvfs_root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("gvfs"))
+        .or_else(|| {
+            // Fallback: read UID from /proc/self/status if XDG_RUNTIME_DIR is unset.
+            let status = std::fs::read_to_string("/proc/self/status").ok()?;
+            let uid_line = status.lines().find(|l| l.starts_with("Uid:"))?;
+            let uid = uid_line.split_whitespace().nth(1)?;
+            Some(std::path::PathBuf::from(format!("/run/user/{uid}/gvfs")))
+        });
+    let Some(gvfs_root) = gvfs_root else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&gvfs_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let label = format_gvfs_label(&dir_name);
+        out.push((
+            DriveInfo {
+                label,
+                mount_point: path,
+                total_bytes: 0,
+                available_bytes: 0,
+                is_removable: true,
+                is_system: false,
+            },
+            format!("gvfs:{dir_name}"),
+        ));
+    }
+    out.sort_by(|a, b| a.0.mount_point.cmp(&b.0.mount_point));
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn list_gvfs_mounts() -> Vec<(DriveInfo, String)> {
+    Vec::new()
 }
 
 /// Mount points under these hold the operating system, not user files; GIO counts

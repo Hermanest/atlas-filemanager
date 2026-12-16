@@ -144,6 +144,7 @@ impl From<xim::ClientError> for EventHandlerError {
 pub struct Xdnd {
     other_window: xproto::Window,
     drag_type: u32,
+    fallback_image_type: u32,
     retrieved: bool,
     position: Point<Pixels>,
 }
@@ -845,18 +846,19 @@ impl X11Client {
                 if event.type_ == state.atoms.XdndEnter {
                     state.xdnd_state.other_window = atom;
                     if (arg1 & 0x1) == 0x1 {
-                        state.xdnd_state.drag_type = xdnd_get_supported_atom(
+                        let (primary, fallback_img) = xdnd_get_supported_atoms(
                             &state.xcb_connection,
                             &state.atoms,
                             state.xdnd_state.other_window,
                         );
+                        state.xdnd_state.drag_type = primary;
+                        state.xdnd_state.fallback_image_type = fallback_img;
                     } else {
-                        if let Some(atom) = [arg2, arg3, arg4]
-                            .into_iter()
-                            .find(|atom| xdnd_is_atom_supported(*atom, &state.atoms))
-                        {
-                            state.xdnd_state.drag_type = atom;
-                        }
+                        let inline = [arg2, arg3, arg4];
+                        let (primary, fallback_img) =
+                            xdnd_pick_supported_atoms(&inline, &state.atoms);
+                        state.xdnd_state.drag_type = primary;
+                        state.xdnd_state.fallback_image_type = fallback_img;
                     }
                 } else if event.type_ == state.atoms.XdndLeave {
                     let position = state.xdnd_state.position;
@@ -913,7 +915,7 @@ impl X11Client {
             }
             Event::SelectionNotify(event) => {
                 let window = self.get_window(event.requestor)?;
-                let state = self.0.borrow_mut();
+                let mut state = self.0.borrow_mut();
                 let reply = get_reply(
                     || "Failed to get XDND_DATA",
                     state.xcb_connection.get_property(
@@ -922,13 +924,29 @@ impl X11Client {
                         state.atoms.XDND_DATA,
                         AtomEnum::ANY,
                         0,
-                        1024,
+                        4 * 1024 * 1024,
                     ),
                 )
                 .log_err();
                 let Some(reply) = reply else {
                     return Some(());
                 };
+                if let Some(ext) = xdnd_image_extension(event.target, &state.atoms) {
+                    if !reply.value.is_empty() {
+                        if let Some(temp_path) = write_xdnd_temp_image(&reply.value, ext) {
+                            let mut paths = SmallVec::new();
+                            paths.push(temp_path);
+                            let input = PlatformInput::FileDrop(FileDropEvent::Entered {
+                                position: state.xdnd_state.position,
+                                paths: gpui::ExternalPaths(paths),
+                            });
+                            drop(state);
+                            window.handle_input(input);
+                            self.0.borrow_mut().xdnd_state.retrieved = true;
+                            return Some(());
+                        }
+                    }
+                }
                 if let Ok(file_list) = str::from_utf8(&reply.value) {
                     let paths: SmallVec<[_; 2]> = file_list
                         .lines()
@@ -936,11 +954,31 @@ impl X11Client {
                         .filter_map(|url| match url.to_file_path() {
                             Ok(url) => Some(url),
                             Err(()) => {
-                                log::error!("Failed turn {url:?} into a file path");
+                                log::debug!("Skipping non-file XDND URI: {url:?}");
                                 None
                             }
                         })
                         .collect();
+                    // Browser image drags often send an https:// URI in text/uri-list
+                    // alongside raw image/* bytes. Fall back to the offered image atom
+                    // when no local file:// paths were present.
+                    if paths.is_empty() && state.xdnd_state.fallback_image_type != 0 {
+                        let img_atom = state.xdnd_state.fallback_image_type;
+                        state.xdnd_state.fallback_image_type = 0;
+                        state.xdnd_state.drag_type = img_atom;
+                        let _ = check_reply(
+                            || "Failed to convert image selection for drag and drop",
+                            state.xcb_connection.convert_selection(
+                                event.requestor,
+                                state.atoms.XdndSelection,
+                                img_atom,
+                                state.atoms.XDND_DATA,
+                                event.time,
+                            ),
+                        )
+                        .log_err();
+                        return Some(());
+                    }
                     let input = PlatformInput::FileDrop(FileDropEvent::Entered {
                         position: state.xdnd_state.position,
                         paths: gpui::ExternalPaths(paths),
@@ -2289,7 +2327,33 @@ fn check_gtk_frame_extents_supported(
     supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
 }
 
-fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
+fn xdnd_image_extension(atom: u32, atoms: &XcbAtoms) -> Option<&'static str> {
+    if atom == atoms.ImagePng {
+        Some("png")
+    } else if atom == atoms.ImageJpeg {
+        Some("jpg")
+    } else if atom == atoms.ImageWebp {
+        Some("webp")
+    } else if atom == atoms.ImageGif {
+        Some("gif")
+    } else {
+        None
+    }
+}
+
+fn write_xdnd_temp_image(bytes: &[u8], ext: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("atlas-xdnd-drop");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or(0);
+    let path = dir.join(format!("dropped-image-{stamp}.{ext}"));
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+fn xdnd_is_text_or_uri_atom(atom: u32, atoms: &XcbAtoms) -> bool {
     atom == atoms.TEXT
         || atom == atoms.STRING
         || atom == atoms.UTF8_STRING
@@ -2298,11 +2362,35 @@ fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
         || atom == atoms.TextUriList
 }
 
-fn xdnd_get_supported_atom(
+fn xdnd_pick_supported_atoms(offered: &[u32], atoms: &XcbAtoms) -> (u32, u32) {
+    let image_atom = [
+        atoms.ImagePng,
+        atoms.ImageJpeg,
+        atoms.ImageWebp,
+        atoms.ImageGif,
+    ]
+    .into_iter()
+    .find(|candidate| offered.contains(candidate))
+    .unwrap_or(0);
+    if offered.contains(&atoms.TextUriList) {
+        return (atoms.TextUriList, image_atom);
+    }
+    if image_atom != 0 {
+        return (image_atom, 0);
+    }
+    let text_atom = offered
+        .iter()
+        .copied()
+        .find(|atom| xdnd_is_text_or_uri_atom(*atom, atoms))
+        .unwrap_or(0);
+    (text_atom, 0)
+}
+
+fn xdnd_get_supported_atoms(
     xcb_connection: &XCBConnection,
     supported_atoms: &XcbAtoms,
     target: xproto::Window,
-) -> u32 {
+) -> (u32, u32) {
     if let Some(reply) = get_reply(
         || "Failed to get XDnD supported atoms",
         xcb_connection.get_property(
@@ -2317,13 +2405,10 @@ fn xdnd_get_supported_atom(
     .log_with_level(Level::Warn)
         && let Some(atoms) = reply.value32()
     {
-        for atom in atoms {
-            if xdnd_is_atom_supported(atom, supported_atoms) {
-                return atom;
-            }
-        }
+        let offered: Vec<u32> = atoms.collect();
+        return xdnd_pick_supported_atoms(&offered, supported_atoms);
     }
-    0
+    (0, 0)
 }
 
 fn xdnd_send_finished(

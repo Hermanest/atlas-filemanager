@@ -97,7 +97,9 @@ pub async fn delete_files(
             });
             continue;
         }
-        if to_trash && crate::fs::paths::wsl_distro_name(path).is_some() {
+        if to_trash
+            && (crate::fs::paths::wsl_distro_name(path).is_some() || is_gvfs_mount_path(path))
+        {
             errors.push(OpError {
                 path: path.clone(),
                 kind: OpErrorKind::TrashUnsupported,
@@ -107,7 +109,14 @@ pub async fn delete_files(
         let result = if to_trash {
             let p = path.clone();
             tokio::task::spawn_blocking(move || {
-                trash::delete(&p).map_err(|e| OpErrorKind::Msg(e.to_string()))
+                trash::delete(&p).map_err(|e| {
+                    let msg = e.to_string();
+                    if is_trash_unsupported_error(&msg) {
+                        OpErrorKind::TrashUnsupported
+                    } else {
+                        OpErrorKind::Msg(msg)
+                    }
+                })
             })
             .await
             .unwrap_or_else(|e| Err(OpErrorKind::Msg(e.to_string())))
@@ -220,4 +229,34 @@ async fn remove_path(path: &Path) -> anyhow::Result<()> {
         tokio::fs::remove_file(path).await?;
     }
     Ok(())
+}
+
+/// Returns `true` when `path` lies inside a Linux GVfs FUSE mount (such as an
+/// Android MTP device under `/run/user/<uid>/gvfs/...`), where FreeDesktop
+/// `.Trash-<uid>` creation is unsupported.
+fn is_gvfs_mount_path(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            if path.starts_with(PathBuf::from(runtime).join("gvfs")) {
+                return true;
+            }
+        }
+        let s = path.to_string_lossy();
+        s.starts_with("/run/user/") && s.contains("/gvfs/")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn is_trash_unsupported_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("operation not supported")
+        || lower.contains("os error 95")
+        || lower.contains("eopnotsupp")
+        || lower.contains("cross-device link")
+        || lower.contains(".trash-")
 }

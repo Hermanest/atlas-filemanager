@@ -46,11 +46,61 @@ async fn prepare_mount_point(mount_point: &Path) -> anyhow::Result<()> {
             )
         })
     } else {
+        cleanup_stale_unix_mount(mount_point).await;
         tokio::fs::create_dir_all(mount_point)
             .await
             .context("create mount point")
     }
 }
+
+/// Unmount a stale FUSE mount left behind by a previous rclone session before
+/// attempting a fresh mount on Unix.
+#[cfg(unix)]
+async fn cleanup_stale_unix_mount(mount_point: &Path) {
+    let stale_stat = match tokio::fs::symlink_metadata(mount_point).await {
+        Ok(_) => false,
+        // ENOTCONN (107 on Linux): "Transport endpoint is not connected".
+        Err(err) => matches!(err.raw_os_error(), Some(107)),
+    };
+    let in_proc_mounts = tokio::fs::read_to_string("/proc/mounts")
+        .await
+        .ok()
+        .is_some_and(|contents| {
+            let target = mount_point.to_string_lossy();
+            contents
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(target.as_ref()))
+        });
+    if !stale_stat && !in_proc_mounts {
+        return;
+    }
+    tracing::warn!(
+        mount_point = %mount_point.display(),
+        stale_stat,
+        in_proc_mounts,
+        "cleaning up stale FUSE mount point before remounting"
+    );
+    let target = mount_point.to_path_buf();
+    for (bin, args) in [
+        ("fusermount3", ["-uz"][..].to_vec()),
+        ("fusermount", ["-uz"][..].to_vec()),
+        ("umount", ["-l"][..].to_vec()),
+    ] {
+        let mut cmd = tokio::process::Command::new(bin);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        cmd.arg(&target);
+        if let Ok(status) = cmd.status().await {
+            if status.success() {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn cleanup_stale_unix_mount(_mount_point: &Path) {}
 
 fn speedup_config() -> Value {
     json!({

@@ -51,3 +51,10 @@ pub fn cf_file_contents() -> u16 {
     static ID: OnceLock<u16> = OnceLock::new();
     *ID.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("FileContents")) as u16 })
 }
+
+/// "FileNameW" — single NUL-terminated UTF-16 file path (standard Shell format
+/// queried by some Win32/Delphi drop targets such as FL Studio).
+pub fn cf_filename_w() -> u16 {
+    static ID: OnceLock<u16> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("FileNameW")) as u16 })
+}

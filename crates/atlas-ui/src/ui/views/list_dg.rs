@@ -62,6 +62,7 @@ use gpui::{
     IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Refineable,
     ShapedLine, SharedString, Style, StyleRefinement, Styled, TextAlign, WeakEntity, Window,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{v_flex, ActiveTheme, ElementExt};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1116,11 +1117,12 @@ impl App {
         crate::ui::dg::scroll::apply_deferred(&scroll, false, viewport_w, max_scroll, |pos| {
             (pos < count).then(|| ((pos / rows) as f32 * cell_stride, CELL_W * zoom_scale))
         });
-        let mut scroll_x = (-f32::from(base_scroll.offset().x)).max(0.0);
-        if scroll_x > max_scroll {
-            let offset = base_scroll.offset();
-            base_scroll.set_offset(gpui::point(gpui::px(-max_scroll), offset.y));
-            scroll_x = max_scroll;
+        let offset = base_scroll.offset();
+        let mut scroll_x = (-f32::from(offset.x)).max(0.0);
+        let stale_y = f32::from(offset.y).abs() > 0.5;
+        if scroll_x > max_scroll || stale_y {
+            scroll_x = scroll_x.min(max_scroll);
+            base_scroll.set_offset(gpui::point(gpui::px(-scroll_x), gpui::px(0.)));
         }
 
         // Icons for the columns around the viewport; prepaint paints the exact
@@ -1280,42 +1282,48 @@ impl App {
         });
         let scroll_view = view.clone();
         let inner = div()
-            .id(("anim-list-dg-scroll", pane_id.0))
+            .relative()
             .size_full()
-            .overflow_x_scroll()
-            .track_scroll(&base_scroll)
-            .on_mouse_down(
-                MouseButton::Left,
-                crate::ui::views::on_pane_rubber_mouse_down(&view, pane_id),
-            )
-            .on_scroll_wheel(move |ev, window, cx| {
-                if ev.modifiers.control || ev.modifiers.platform {
-                    ctrl_scroll(ev, pane_id, &scroll_view, window, cx);
-                }
-            })
-            .when_some(tooltip_data, |el, (name, path, is_dir, size, modified)| {
-                el.tooltip(move |window, cx| {
-                    crate::ui::tooltips::entry_hover_tooltip(
-                        name.clone(),
-                        path.clone(),
-                        is_dir,
-                        size,
-                        modified,
-                        window,
-                        cx,
-                    )
-                })
-            })
             .child(
                 div()
-                    .w(px(content_w))
-                    .h_full()
-                    .relative()
-                    .child(surface)
-                    .when_some(rename_overlay, |el, overlay| el.child(overlay))
-                    .child(drag_layer)
-                    .children(group_overlays),
+                    .id(("anim-list-dg-scroll", pane_id.0))
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&base_scroll)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        crate::ui::views::on_pane_rubber_mouse_down(&view, pane_id),
+                    )
+                    .on_scroll_wheel(move |ev, window, cx| {
+                        if ev.modifiers.control || ev.modifiers.platform {
+                            ctrl_scroll(ev, pane_id, &scroll_view, window, cx);
+                        }
+                    })
+                    .when_some(tooltip_data, |el, (name, path, is_dir, size, modified)| {
+                        el.tooltip(move |window, cx| {
+                            crate::ui::tooltips::entry_hover_tooltip(
+                                name.clone(),
+                                path.clone(),
+                                is_dir,
+                                size,
+                                modified,
+                                window,
+                                cx,
+                            )
+                        })
+                    })
+                    .child(
+                        div()
+                            .w(px(content_w + overscroll_margin))
+                            .h_full()
+                            .relative()
+                            .child(surface)
+                            .when_some(rename_overlay, |el, overlay| el.child(overlay))
+                            .child(drag_layer)
+                            .children(group_overlays),
+                    ),
             )
+            .horizontal_scrollbar(&base_scroll)
             .into_any_element();
 
         let zone_view = view.clone();

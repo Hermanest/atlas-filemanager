@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use windows::core::{implement, Error, Ref, Result, BOOL, HRESULT};
 use windows::Win32::Foundation::{
-    GlobalFree, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, HGLOBAL, S_FALSE,
+    GlobalFree, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, HGLOBAL, S_FALSE,
 };
 use windows::Win32::System::Com::{
     IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumFORMATETC_Impl, IEnumSTATDATA,
@@ -35,7 +35,7 @@ use windows::Win32::System::Ole::{ReleaseStgMedium, CF_HDROP, DROPEFFECT};
 use windows::Win32::UI::Shell::DROPFILES;
 
 use super::clipboard_formats::{
-    cf_atlas_source, cf_performed_drop_effect, cf_preferred_drop_effect,
+    cf_atlas_source, cf_filename_w, cf_performed_drop_effect, cf_preferred_drop_effect,
 };
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -81,6 +81,26 @@ unsafe fn build_hdrop(paths: &[PathBuf]) -> isize {
         data_ptr.add(i).write(ch);
     }
 
+    let _ = GlobalUnlock(hglobal);
+    hglobal.0 as isize
+}
+
+/// Build an `HGLOBAL` containing a single NUL-terminated UTF-16 path string
+/// (`FileNameW` clipboard format).
+unsafe fn build_filename_w_hglobal(path: &PathBuf) -> isize {
+    let mut wide: Vec<u16> = OsStr::new(path).encode_wide().collect();
+    wide.push(0);
+    let total = wide.len() * std::mem::size_of::<u16>();
+    let hglobal = GlobalAlloc(GMEM_MOVEABLE, total).unwrap_or_default();
+    if hglobal.is_invalid() {
+        return 0;
+    }
+    let ptr = GlobalLock(hglobal) as *mut u16;
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hglobal));
+        return 0;
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
     let _ = GlobalUnlock(hglobal);
     hglobal.0 as isize
 }
@@ -223,10 +243,15 @@ impl AtlasDataObject {
         allowed: DROPEFFECT,
         performed_effect: Arc<AtomicU32>,
     ) -> Option<IDataObject> {
-        let preferred = if allowed.0 & windows::Win32::System::Ole::DROPEFFECT_MOVE.0 != 0 {
-            windows::Win32::System::Ole::DROPEFFECT_MOVE
-        } else {
-            windows::Win32::System::Ole::DROPEFFECT_COPY
+        let can_copy = allowed.0 & windows::Win32::System::Ole::DROPEFFECT_COPY.0 != 0;
+        let can_move = allowed.0 & windows::Win32::System::Ole::DROPEFFECT_MOVE.0 != 0;
+        // When both COPY and MOVE are allowed (standard drag-and-drop), omit
+        // CFSTR_PREFERREDDROPEFFECT so Windows Explorer applies its native rule:
+        // same-volume = Move, cross-volume = Copy.
+        let preferred = match (can_copy, can_move) {
+            (true, true) => None,
+            (_, true) => Some(windows::Win32::System::Ole::DROPEFFECT_MOVE),
+            _ => Some(windows::Win32::System::Ole::DROPEFFECT_COPY),
         };
         Self::with_preferred(paths, preferred, performed_effect, Vec::new(), None)
     }
@@ -245,7 +270,7 @@ impl AtlasDataObject {
     ) -> Option<IDataObject> {
         Self::with_preferred(
             paths,
-            allowed,
+            Some(allowed),
             performed_effect,
             extra_formats,
             on_performed,
@@ -254,7 +279,7 @@ impl AtlasDataObject {
 
     fn with_preferred(
         paths: &[PathBuf],
-        preferred_effect: DROPEFFECT,
+        preferred_effect: Option<DROPEFFECT>,
         performed_effect: Arc<AtomicU32>,
         extra_formats: Vec<FormatEntry>,
         on_performed: Option<(
@@ -269,13 +294,25 @@ impl AtlasDataObject {
             if hdrop == 0 {
                 return None;
             }
-            let preferred = build_u32_hglobal(preferred_effect.0);
             let atlas = build_u32_hglobal(0);
-            vec![
+            let mut list = vec![
                 FormatEntry::new_hglobal(CF_HDROP.0, hdrop),
-                FormatEntry::new_hglobal(cf_preferred_drop_effect(), preferred),
                 FormatEntry::new_hglobal(cf_atlas_source(), atlas),
-            ]
+            ];
+            if let Some(pref) = preferred_effect {
+                let preferred = build_u32_hglobal(pref.0);
+                list.push(FormatEntry::new_hglobal(
+                    cf_preferred_drop_effect(),
+                    preferred,
+                ));
+            }
+            if paths.len() == 1 {
+                let fname = build_filename_w_hglobal(&paths[0]);
+                if fname != 0 {
+                    list.push(FormatEntry::new_hglobal(cf_filename_w(), fname));
+                }
+            }
+            list
         };
         formats.extend(extra_formats);
         // Drop secondary formats whose HGLOBAL failed to build.
@@ -292,13 +329,36 @@ impl AtlasDataObject {
         )
     }
 
-    /// Find the index of the matching format entry (TYMED and aspect insensitive
-    /// for QueryGetData compatibility).
-    fn find(&self, pfe: &FORMATETC) -> Option<usize> {
-        self.formats.iter().position(|e| {
-            e.fmt.cfFormat == pfe.cfFormat
-                && (pfe.dwAspect == 0 || e.fmt.dwAspect == pfe.dwAspect)
-                && (pfe.lindex == -1 || e.fmt.lindex == pfe.lindex)
+    /// Match a `FORMATETC` against an entry.
+    ///
+    /// Accepts both `lindex == -1` and `lindex == 0` because many Win32/Delphi
+    /// drop targets (e.g. FL Studio) zero-initialize `FORMATETC` when probing
+    /// `CF_HDROP`.
+    fn matches_format(entry: &FormatEntry, pfe: &FORMATETC) -> bool {
+        entry.fmt.cfFormat == pfe.cfFormat
+            && (pfe.dwAspect == 0 || entry.fmt.dwAspect == pfe.dwAspect)
+            && (pfe.lindex == -1 || pfe.lindex == 0 || entry.fmt.lindex == pfe.lindex)
+    }
+
+    fn matches_tymed(entry: &FormatEntry, pfe: &FORMATETC) -> bool {
+        pfe.tymed == 0 || (entry.fmt.tymed & pfe.tymed) != 0
+    }
+
+    /// Find the index of the matching format entry (including tymed check).
+    fn find(&self, pfe: &FORMATETC) -> std::result::Result<usize, HRESULT> {
+        let mut saw_format = false;
+        for (idx, e) in self.formats.iter().enumerate() {
+            if Self::matches_format(e, pfe) {
+                saw_format = true;
+                if Self::matches_tymed(e, pfe) {
+                    return Ok(idx);
+                }
+            }
+        }
+        Err(if saw_format {
+            DV_E_TYMED
+        } else {
+            DV_E_FORMATETC
         })
     }
 }
@@ -311,12 +371,20 @@ impl IDataObject_Impl for AtlasDataObject_Impl {
         }
         let fmt = unsafe { &*pformatetcin };
         let dynamic = self.dynamic.borrow();
-        let hg = dynamic
+        let dyn_hg = dynamic
             .iter()
-            .find(|entry| entry.fmt.cfFormat == fmt.cfFormat && entry.fmt.lindex == fmt.lindex)
-            .map(|entry| entry.hglobal)
-            .or_else(|| self.find(fmt).map(|idx| self.formats[idx].hglobal))
-            .ok_or_else(|| Error::from(DV_E_FORMATETC))?;
+            .find(|entry| {
+                AtlasDataObject::matches_format(entry, fmt)
+                    && AtlasDataObject::matches_tymed(entry, fmt)
+            })
+            .map(|entry| entry.hglobal);
+        let hg = match dyn_hg {
+            Some(hg) => hg,
+            None => match self.find(fmt) {
+                Ok(idx) => self.formats[idx].hglobal,
+                Err(hr) => return Err(Error::from(hr)),
+            },
+        };
         if hg == 0 {
             return Err(Error::from(E_INVALIDARG));
         }
@@ -340,16 +408,15 @@ impl IDataObject_Impl for AtlasDataObject_Impl {
             return E_INVALIDARG;
         }
         let fmt = unsafe { &*pformatetcin };
-        if self.find(fmt).is_some()
-            || self
-                .dynamic
-                .borrow()
-                .iter()
-                .any(|entry| entry.fmt.cfFormat == fmt.cfFormat && entry.fmt.lindex == fmt.lindex)
-        {
-            HRESULT(0) // S_OK
-        } else {
-            DV_E_FORMATETC
+        if self.dynamic.borrow().iter().any(|entry| {
+            AtlasDataObject::matches_format(entry, fmt)
+                && AtlasDataObject::matches_tymed(entry, fmt)
+        }) {
+            return HRESULT(0); // S_OK
+        }
+        match self.find(fmt) {
+            Ok(_) => HRESULT(0), // S_OK
+            Err(hr) => hr,
         }
     }
 
@@ -442,7 +509,7 @@ impl IDataObject_Impl for AtlasDataObject_Impl {
 
     fn EnumFormatEtc(&self, dwdirection: u32) -> Result<IEnumFORMATETC> {
         if dwdirection != DATADIR_GET.0 as u32 {
-            return Err(Error::from(OLE_S_USEREG));
+            return Err(Error::from(E_NOTIMPL));
         }
         let mut formats: Vec<FORMATETC> = self.formats.iter().map(|e| e.fmt).collect();
         formats.extend(self.dynamic.borrow().iter().map(|entry| entry.fmt));
@@ -527,6 +594,49 @@ mod ownership_tests {
             assert!(found);
         }
     }
+
+    #[test]
+    fn zero_lindex_and_filename_w_are_accepted_for_win32_targets() {
+        unsafe {
+            let object = AtlasDataObject::new(
+                &[PathBuf::from(r"C:\Music\track.mp3")],
+                windows::Win32::System::Ole::DROPEFFECT_COPY
+                    | windows::Win32::System::Ole::DROPEFFECT_MOVE,
+                Arc::new(AtomicU32::new(0)),
+            )
+            .unwrap();
+            let hdrop_zero_lindex = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: 0,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            assert!(object.QueryGetData(&hdrop_zero_lindex).is_ok());
+            let mut med = object.GetData(&hdrop_zero_lindex).unwrap();
+            ReleaseStgMedium(&mut med);
+
+            let fname_w = FORMATETC {
+                cfFormat: cf_filename_w(),
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: 0,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            assert!(object.QueryGetData(&fname_w).is_ok());
+
+            // Combined COPY|MOVE drags omit Preferred DropEffect so Explorer
+            // chooses same-volume Move / cross-volume Copy natively.
+            let pref = FORMATETC {
+                cfFormat: cf_preferred_drop_effect(),
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            assert!(object.QueryGetData(&pref).is_err());
+        }
+    }
 }
 
 // ─── AtlasEnumFormatEtc ─────────────────────────────────────────────────────
@@ -584,11 +694,11 @@ impl IEnumFORMATETC_Impl for AtlasEnumFormatEtc_Impl {
 
 // DV_E_FORMATETC — the requested format is not available.
 const DV_E_FORMATETC: HRESULT = HRESULT(0x8004_0064_u32 as i32);
+// DV_E_TYMED — the format exists but not in the requested storage medium.
+const DV_E_TYMED: HRESULT = HRESULT(0x8004_0069_u32 as i32);
 // DATA_E_FORMATETC — same value, alternate name.
 const DATA_E_FORMATETC: HRESULT = DV_E_FORMATETC;
 // DATA_S_SAMEFORMATETC — GetCanonicalFormatEtc: caller should use original.
 const DATA_S_SAMEFORMATETC: HRESULT = HRESULT(0x0004_0130_u32 as i32);
-// OLE_S_USEREG — use the registry for this operation.
-const OLE_S_USEREG: HRESULT = HRESULT(0x0004_0000_u32 as i32);
 // OLE_E_ADVISENOTSUPPORTED
 const OLE_E_ADVISENOTSUPPORTED: HRESULT = HRESULT(0x8004_0003_u32 as i32);
