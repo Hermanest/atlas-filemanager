@@ -528,7 +528,7 @@ fn load_warm_preloaded(
 /// Where a new main window opens: cascaded off an open Atlas window (this
 /// process's frontmost one, else the one that spawned this process), else the
 /// placement saved at the last close, else `None` (caller centers it).
-fn restored_window_bounds(cx: &mut GpuiApp) -> Option<WindowBounds> {
+fn restored_window_bounds(cx: &mut GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> {
     // Asking the window for its display matters on mixed-DPI setups, where
     // window and display rectangles are in different logical scales.
     let open_window = cx
@@ -538,10 +538,7 @@ fn restored_window_bounds(cx: &mut GpuiApp) -> Option<WindowBounds> {
         .or_else(|| cx.windows().last().copied())
         .and_then(|handle| {
             cx.update_window(handle, |_, window, cx| {
-                (
-                    window.window_bounds(),
-                    window.display(cx).map(|d| d.bounds()),
-                )
+                (window.window_bounds(), window.display(cx))
             })
             .ok()
         });
@@ -623,8 +620,8 @@ fn cascade_axis(pos: f32, len: f32, low: f32, high: f32) -> f32 {
 fn cascade_from(
     cx: &GpuiApp,
     from: WindowBounds,
-    display: Option<gpui::Bounds<gpui::Pixels>>,
-) -> Option<WindowBounds> {
+    display: Option<std::rc::Rc<dyn gpui::PlatformDisplay>>,
+) -> Option<(WindowBounds, gpui::DisplayId)> {
     let (bounds, maximized) = match from {
         WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
         WindowBounds::Maximized(b) => (b, true),
@@ -642,13 +639,14 @@ fn cascade_from(
         f32::from(o.size.width) * f32::from(o.size.height)
     };
     let displays = cx.displays();
-    let area = match display {
-        Some(area) => area,
+    let display = match display {
+        Some(display) => display,
         None => displays
             .iter()
             .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?
-            .bounds(),
+            .clone(),
     };
+    let area = display.bounds();
     let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (right, bottom) = (
         left + f32::from(area.size.width),
@@ -661,16 +659,19 @@ fn cascade_from(
         ),
         bounds.size,
     );
-    Some(if maximized {
-        WindowBounds::Maximized(cascaded)
-    } else {
-        WindowBounds::Windowed(cascaded)
-    })
+    Some((
+        if maximized {
+            WindowBounds::Maximized(cascaded)
+        } else {
+            WindowBounds::Windowed(cascaded)
+        },
+        display.id(),
+    ))
 }
 
 /// Placement saved at the last close, or `None` (first run, or the saved spot is
 /// no longer on any connected display, e.g. an unplugged monitor).
-fn saved_window_bounds(cx: &GpuiApp) -> Option<WindowBounds> {
+fn saved_window_bounds(cx: &GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> {
     let saved = atlas_core::util::config::load_window_state()?;
     let bounds = gpui::Bounds::new(
         gpui::point(px(saved.x), px(saved.y)),
@@ -678,15 +679,18 @@ fn saved_window_bounds(cx: &GpuiApp) -> Option<WindowBounds> {
     );
     // The title bar must be reachable, or the window could not be dragged back.
     let title_bar = gpui::Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
-    let reachable = cx.displays().iter().any(|display| {
+    let display = cx.displays().into_iter().find(|display| {
         let visible = display.bounds().intersect(&title_bar);
         f32::from(visible.size.width) >= 100. && f32::from(visible.size.height) >= 20.
-    });
-    reachable.then_some(if saved.maximized {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    })
+    })?;
+    Some((
+        if saved.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        },
+        display.id(),
+    ))
 }
 
 fn save_window_placement(window: &gpui::Window) {
@@ -734,6 +738,7 @@ fn open_atlas_window(
         .as_ref()
         .map(|p| p.settings.show_titlebar)
         .unwrap_or_else(|| atlas_core::util::config::load_settings().show_titlebar);
+    let placement = restored_window_bounds(cx);
     let window_options = WindowOptions {
         // Windows delivers demand-driven frames through WM_PAINT. A hidden
         // window may never receive it, so visibility cannot wait for a frame.
@@ -762,10 +767,13 @@ fn open_atlas_window(
                 None
             }
         },
-        window_bounds: Some(
-            restored_window_bounds(cx)
-                .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
-        ),
+        window_bounds: Some(placement.clone().map_or_else(
+            || WindowBounds::centered(size(px(1280.), px(800.)), cx),
+            |(bounds, _)| bounds,
+        )),
+        // Bounds are logical pixels of one display; without its id they would be
+        // checked against the primary display and discarded.
+        display_id: placement.map(|(_, display)| display),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("atlas".to_string()),
         ..Default::default()
