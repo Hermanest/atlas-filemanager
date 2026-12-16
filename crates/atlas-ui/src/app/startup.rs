@@ -701,6 +701,7 @@ impl App {
                             app.close_window_requested = false;
                             if app.close_native_vault(false) {
                                 app.save_on_quit();
+                                crate::save_last_placement();
                                 let _ = cx.update_window(window_handle, |_, window, _| {
                                     window.remove_window()
                                 });

@@ -529,19 +529,27 @@ fn load_warm_preloaded(
 /// process's frontmost one, else the one that spawned this process), else the
 /// placement saved at the last close, else `None` (caller centers it).
 fn restored_window_bounds(cx: &mut GpuiApp) -> Option<WindowBounds> {
+    // Asking the window for its display matters on mixed-DPI setups, where
+    // window and display rectangles are in different logical scales.
     let open_window = cx
         .window_stack()
         .and_then(|stack| stack.first().copied())
         .or_else(|| cx.active_window())
         .or_else(|| cx.windows().last().copied())
         .and_then(|handle| {
-            cx.update_window(handle, |_, window, _| window.window_bounds())
-                .ok()
+            cx.update_window(handle, |_, window, cx| {
+                (
+                    window.window_bounds(),
+                    window.display(cx).map(|d| d.bounds()),
+                )
+            })
+            .ok()
         });
-    open_window
-        .or_else(parent_window_bounds)
-        .and_then(|from| cascade_from(cx, from))
-        .or_else(|| saved_window_bounds(cx))
+    match open_window {
+        Some((from, display)) => cascade_from(cx, from, display),
+        None => parent_window_bounds().and_then(|from| cascade_from(cx, from, None)),
+    }
+    .or_else(|| saved_window_bounds(cx))
 }
 
 const CASCADE_ENV: &str = "ATLAS_CASCADE_FROM";
@@ -581,7 +589,10 @@ pub(crate) fn pass_window_placement(command: &mut std::process::Command) {
 }
 
 fn parent_window_bounds() -> Option<WindowBounds> {
-    let value = std::env::var(CASCADE_ENV).ok()?;
+    parse_placement(&std::env::var(CASCADE_ENV).ok()?)
+}
+
+fn parse_placement(value: &str) -> Option<WindowBounds> {
     let n: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
     let [x, y, w, h, maximized] = n[..] else {
         return None;
@@ -609,7 +620,11 @@ fn cascade_axis(pos: f32, len: f32, low: f32, high: f32) -> f32 {
 /// Same size as `from`, shifted 48 px right and down so its title bar stays
 /// clickable. Near the right/bottom edge it shifts left/up instead, and it is
 /// always kept wholly on the display holding `from`.
-fn cascade_from(cx: &GpuiApp, from: WindowBounds) -> Option<WindowBounds> {
+fn cascade_from(
+    cx: &GpuiApp,
+    from: WindowBounds,
+    display: Option<gpui::Bounds<gpui::Pixels>>,
+) -> Option<WindowBounds> {
     let (bounds, maximized) = match from {
         WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
         WindowBounds::Maximized(b) => (b, true),
@@ -620,16 +635,20 @@ fn cascade_from(cx: &GpuiApp, from: WindowBounds) -> Option<WindowBounds> {
         f32::from(bounds.size.width),
         f32::from(bounds.size.height),
     );
-    // The display holding most of the window decides which edges to avoid.
+    // The display holding most of the window decides which edges to avoid;
+    // `display` is that display when the window itself could be asked.
     let overlap = |d: &std::rc::Rc<dyn gpui::PlatformDisplay>| {
         let o = d.bounds().intersect(&bounds);
         f32::from(o.size.width) * f32::from(o.size.height)
     };
     let displays = cx.displays();
-    let area = displays
-        .iter()
-        .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?
-        .bounds();
+    let area = match display {
+        Some(area) => area,
+        None => displays
+            .iter()
+            .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?
+            .bounds(),
+    };
     let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (right, bottom) = (
         left + f32::from(area.size.width),
@@ -671,8 +690,21 @@ fn saved_window_bounds(cx: &GpuiApp) -> Option<WindowBounds> {
 }
 
 fn save_window_placement(window: &gpui::Window) {
+    save_bounds(window.window_bounds());
+}
+
+/// Save the last placement seen while rendering, for exits that never reach the
+/// title-bar close callback (Ctrl+Q, closing the last tab).
+pub(crate) fn save_last_placement() {
+    let last = LAST_PLACEMENT.lock().ok().and_then(|last| last.clone());
+    if let Some(bounds) = last.as_deref().and_then(parse_placement) {
+        save_bounds(bounds);
+    }
+}
+
+fn save_bounds(bounds: WindowBounds) {
     use atlas_core::util::config::{save_window_state, WindowState};
-    let (bounds, maximized) = match window.window_bounds() {
+    let (bounds, maximized) = match bounds {
         WindowBounds::Windowed(b) => (b, false),
         WindowBounds::Maximized(b) => (b, true),
         // Fullscreen is not restored; remember the normal size instead.
@@ -877,6 +909,10 @@ fn open_atlas_window(
                 return std::future::ready(());
             }
             weak_app.update(cx, |app, _cx| app.save_on_quit()).ok();
+            // Windows still open means the title-bar close did not save placement.
+            if !hidden_preview_lab && !cx.windows().is_empty() {
+                save_last_placement();
+            }
             // OS end-session exits the process from inside gpui, so this,
             // not the end of `main`, is the last orderly point.
             #[cfg(windows)]
