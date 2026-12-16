@@ -181,6 +181,11 @@ impl App {
         }
 
         self.activate_tab(pane_id);
+        {
+            use gpui_component::scroll::ScrollbarHandle as _;
+            self.scroll_handle_for(pane_id)
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        }
         self.dirty_panes.insert(pane_id);
         self.save_folder_view_pref(folder_pref_write);
         self.reload_flat_entries_if_needed(pane_id, &mode);

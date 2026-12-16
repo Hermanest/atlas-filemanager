@@ -38,14 +38,37 @@ const EXCLUDED_DIRS: &[&str] = &[
     "/var/lock",
 ];
 
-/// Subdirectory names to skip to prevent bloating the index.
+/// Subdirectory names to skip to prevent bloating the index and exhausting
+/// per-user inotify watches on Linux.
 const SKIPPED_SUBDIRS: &[&str] = &[
     ".git/objects",
     "node_modules",
     ".cache",
+    ".cargo",
+    ".rustup",
+    ".venv",
+    "__pycache__",
+    ".npm",
+    ".local/share/Trash",
     "target/debug",
     "target/release",
 ];
+
+/// Compute a safe self-imposed cap on inotify watches so Atlas never exhausts
+/// `fs.inotify.max_user_watches` for other desktop applications.
+fn inotify_watch_budget() -> usize {
+    if let Some(val) = std::env::var_os("ATLAS_MAX_INOTIFY_WATCHES")
+        .and_then(|s| s.to_str().and_then(|t| t.parse::<usize>().ok()))
+    {
+        return val;
+    }
+    let kernel_max = fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(8_192);
+    // Use at most 25% of the kernel per-user budget, capped at 16,384 watches.
+    (kernel_max / 4).clamp(512, 16_384)
+}
 
 pub fn run_daemon(foreground: bool) -> anyhow::Result<()> {
     let sock_path = linux_socket_path();
@@ -120,17 +143,10 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// How deep below each root the crawl goes; live updates keep to the same limit.
 const MAX_DEPTH: usize = 12;
 
-/// Builds the index, then keeps it current: folders under the home directory
-/// are watched with inotify and re-read when they change, so new, renamed and
-/// deleted files show up in search within a second, the way the USN journal
-/// keeps the Windows index current. Everything is re-crawled every 30 minutes.
-fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &AtomicBool) {
-    use notify::Watcher as _;
-    let home = dirs::home_dir();
-    // Each changed path, and whether something new now has that name (created or
-    // renamed into place), so a folder replaced by another one is re-crawled.
-    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+fn create_watcher(
+    tx: std::sync::mpsc::Sender<(PathBuf, bool)>,
+) -> Option<notify::RecommendedWatcher> {
+    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event {
             if !matches!(event.kind, notify::EventKind::Access(_)) {
                 let new_name = matches!(
@@ -150,27 +166,26 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
             "no file watcher; the index refreshes every 30 minutes"
         )
     })
-    .ok();
-    // Set when fs.inotify.max_user_watches is used up; each full re-crawl tries again.
+    .ok()
+}
+
+/// Builds the index, then keeps it current: folders under the home directory
+/// are watched with inotify and re-read when they change, so new, renamed and
+/// deleted files show up in search within a second, the way the USN journal
+/// keeps the Windows index current. Everything is re-crawled every 30 minutes.
+fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &AtomicBool) {
+    use notify::Watcher as _;
+    let home = dirs::home_dir();
+    let max_watches = inotify_watch_budget();
+    tracing::info!(max_watches, "configured Linux inotify watch budget");
+    // Each changed path, and whether something new now has that name (created or
+    // renamed into place), so a folder replaced by another one is re-crawled.
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+    let mut watcher = create_watcher(tx.clone());
+    let mut watched_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    // Set when our watch budget or fs.inotify.max_user_watches is reached; each
+    // full re-crawl recreates the watcher and tries again.
     let watch_full = std::cell::Cell::new(false);
-    let mut watch = |dir: &Path| {
-        let (Some(watcher), Some(home)) = (watcher.as_mut(), home.as_deref()) else {
-            return;
-        };
-        if watch_full.get() || !dir.starts_with(home) {
-            return;
-        }
-        match watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
-            Ok(()) => {}
-            // fs.inotify.max_user_watches is used up; the periodic rebuild still runs.
-            Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
-                tracing::warn!(dir = %dir.display(), "inotify watch limit reached; no more folders are watched until the next full re-crawl");
-                watch_full.set(true);
-            }
-            // A folder we may not read (root-owned build dirs) or one already gone: skip only it.
-            Err(err) => tracing::debug!(?err, dir = %dir.display(), "folder not watched"),
-        }
-    };
 
     let mut first = true;
     while running.load(Ordering::Relaxed) {
@@ -180,9 +195,42 @@ fn keep_index(tree: &Arc<RwLock<ArenaTree>>, complete: &AtomicBool, running: &At
         let target = if first {
             Arc::clone(tree)
         } else {
+            // Recreate the watcher on full re-crawl so deleted directories do
+            // not leak watches across cycles.
+            watcher = create_watcher(tx.clone());
+            watched_dirs.clear();
             Arc::new(RwLock::new(ArenaTree::new()))
         };
         watch_full.set(false);
+        let mut watch = |dir: &Path| {
+            let (Some(watcher), Some(home)) = (watcher.as_mut(), home.as_deref()) else {
+                return;
+            };
+            if watch_full.get() || !dir.starts_with(home) || watched_dirs.contains(dir) {
+                return;
+            }
+            if watched_dirs.len() >= max_watches {
+                tracing::warn!(
+                    max_watches,
+                    dir = %dir.display(),
+                    "self-imposed inotify watch budget reached; remaining folders refresh on periodic re-crawl"
+                );
+                watch_full.set(true);
+                return;
+            }
+            match watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    watched_dirs.insert(dir.to_path_buf());
+                }
+                // fs.inotify.max_user_watches is used up; the periodic rebuild still runs.
+                Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
+                    tracing::warn!(dir = %dir.display(), "inotify watch limit reached; no more folders are watched until the next full re-crawl");
+                    watch_full.set(true);
+                }
+                // A folder we may not read (root-owned build dirs) or one already gone: skip only it.
+                Err(err) => tracing::debug!(?err, dir = %dir.display(), "folder not watched"),
+            }
+        };
         build_index(&target, home.as_deref(), running, &mut watch);
         if !first {
             let fresh = std::mem::take(&mut *target.write().unwrap_or_else(|e| e.into_inner()));

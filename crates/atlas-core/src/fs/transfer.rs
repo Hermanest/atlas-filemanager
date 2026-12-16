@@ -573,6 +573,31 @@ fn order_files_for_parallel_copy(
     ordered
 }
 
+/// Copies a file's contents and applies permissions best-effort.
+///
+/// On Unix, `std::fs::copy` fails with `EOPNOTSUPP` (os error 95) when copying
+/// to filesystems that reject `fchmod` (such as GVfs MTP mounts). When that
+/// happens, fall back to a plain read/write copy and ignore permission errors.
+fn copy_file_tolerant(source: &Path, target: &Path) -> std::io::Result<u64> {
+    match std::fs::copy(source, target) {
+        Ok(bytes) => Ok(bytes),
+        #[cfg(unix)]
+        Err(err)
+            if err.kind() == std::io::ErrorKind::Unsupported
+                || matches!(err.raw_os_error(), Some(95 | 45)) =>
+        {
+            let mut src_file = std::fs::File::open(source)?;
+            let mut dst_file = std::fs::File::create(target)?;
+            let copied = std::io::copy(&mut src_file, &mut dst_file)?;
+            if let Ok(meta) = src_file.metadata() {
+                let _ = dst_file.set_permissions(meta.permissions());
+            }
+            Ok(copied)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn copy_one_fast(
     source: &Path,
     target: &Path,
@@ -591,7 +616,7 @@ fn copy_one_fast(
         }
     }
     let _ = cancel;
-    std::fs::copy(source, target)
+    copy_file_tolerant(source, target)
 }
 
 /// Copy a new directory tree using seek-penalty-aware parallel workers,
@@ -727,7 +752,7 @@ async fn copy_file_chunked(
         }
         let source = ext_path(src);
         let target = ext_path(dst);
-        let result = tokio::task::spawn_blocking(move || std::fs::copy(source, target))
+        let result = tokio::task::spawn_blocking(move || copy_file_tolerant(&source, &target))
             .await
             .map_err(std::io::Error::other)?;
         match result {

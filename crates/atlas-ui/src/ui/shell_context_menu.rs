@@ -218,6 +218,8 @@ enum AtlasCmd {
     FormatDrive,
     ProtectFolder,
     UnlockFolder,
+    SetFolderIcon,
+    ResetFolderIcon,
     ExtractHere,
     ExtractToFolder,
     ExtractTo,
@@ -252,6 +254,8 @@ impl AtlasCmd {
             Self::FormatDrive => rust_i18n::t!("ctx_format_drive").to_string(),
             Self::ProtectFolder => rust_i18n::t!("vault_context_protect").to_string(),
             Self::UnlockFolder => rust_i18n::t!("vault_context_unlock").to_string(),
+            Self::SetFolderIcon => "Change folder icon...".to_string(),
+            Self::ResetFolderIcon => "Reset folder icon".to_string(),
             Self::ExtractHere => rust_i18n::t!("ctx_extract_here").to_string(),
             Self::ExtractToFolder => rust_i18n::t!("ctx_extract_to_folders").to_string(),
             Self::ExtractTo => rust_i18n::t!("ctx_extract_to").to_string(),
@@ -284,6 +288,8 @@ impl AtlasCmd {
             #[cfg(windows)]
             Self::FormatDrive => Some(AtlasIcon::HardDrive),
             Self::ProtectFolder | Self::UnlockFolder => Some(AtlasIcon::Lock),
+            Self::SetFolderIcon => Some(AtlasIcon::Image),
+            Self::ResetFolderIcon => Some(AtlasIcon::ArrowCounterClockwise),
             Self::ExtractHere => Some(AtlasIcon::TrayArrowDown),
             Self::ExtractToFolder | Self::ExtractTo => Some(AtlasIcon::FolderOpen),
             Self::Convert => Some(AtlasIcon::ArrowClockwise),
@@ -317,6 +323,8 @@ impl AtlasCmd {
             Self::FormatDrive => "drive.format",
             Self::ProtectFolder => "vault.protect",
             Self::UnlockFolder => "vault.unlock",
+            Self::SetFolderIcon => "folder.set-icon",
+            Self::ResetFolderIcon => "folder.reset-icon",
             Self::ExtractHere => "files.extract-here",
             Self::ExtractToFolder => "files.extract-to-folder",
             Self::ExtractTo => "files.extract-to",
@@ -535,6 +543,7 @@ enum CtxRow {
     DesktopApp {
         app: atlas_core::fs::desktop_apps::DesktopApp,
         depth: u8,
+        set_default: bool,
     },
     View {
         preset: ViewPreset,
@@ -1087,6 +1096,15 @@ impl App {
                 atlas_items = vec![(AtlasCmd::UnlockFolder, false)];
             } else if single_dir && !in_archive {
                 atlas_items.insert(2, (AtlasCmd::ProtectFolder, false));
+                let has_custom_icon = state
+                    .paths
+                    .first()
+                    .and_then(|p| self.state.settings.custom_folder_icon(p))
+                    .is_some();
+                atlas_items.insert(3, (AtlasCmd::SetFolderIcon, false));
+                if has_custom_icon {
+                    atlas_items.insert(4, (AtlasCmd::ResetFolderIcon, false));
+                }
             } else if !in_archive
                 && !state.paths.is_empty()
                 && state.paths.iter().all(|p| {
@@ -1339,6 +1357,7 @@ impl App {
                 cands.push(CtxRow::DesktopApp {
                     app: app.clone(),
                     depth: 0,
+                    set_default: false,
                 });
             }
             for cmd in &state.ext_cmds {
@@ -1459,7 +1478,18 @@ impl App {
                 rows.push(CtxRow::DesktopApp {
                     app: app.clone(),
                     depth: 1,
+                    set_default: false,
                 });
+            }
+            if !state.desktop_apps.is_empty() {
+                rows.push(CtxRow::Separator);
+                for app in &state.desktop_apps {
+                    rows.push(CtxRow::DesktopApp {
+                        app: app.clone(),
+                        depth: 1,
+                        set_default: true,
+                    });
+                }
             }
             for native in state.native.iter().filter(|item| native_open_with(item)) {
                 match &native.kind {
@@ -1644,15 +1674,25 @@ impl App {
                     item.icon = Some(MenuIcon::Theme(AtlasIcon::Plus));
                     item.depth = 0;
                 }
-                CtxRow::DesktopApp { app, depth } => {
-                    item.label = if *depth == 0 && !is_flyout {
+                CtxRow::DesktopApp {
+                    app,
+                    depth,
+                    set_default,
+                } => {
+                    item.label = if *set_default {
+                        format!("Always open with {}", app.name)
+                    } else if *depth == 0 && !is_flyout {
                         format!("{} {}", rust_i18n::t!("open_with"), app.name)
                     } else {
                         app.name.clone()
                     }
                     .into();
                     item.depth = 0;
-                    item.icon = Some(MenuIcon::Theme(AtlasIcon::Eye));
+                    item.icon = Some(MenuIcon::Theme(if *set_default {
+                        AtlasIcon::Check
+                    } else {
+                        AtlasIcon::Eye
+                    }));
                 }
                 #[cfg(windows)]
                 CtxRow::ShellNewTemplate {
@@ -2535,9 +2575,12 @@ impl App {
             CtxRow::Native {
                 id, submenu: false, ..
             } => self.activate_ctx_native(*id, false, window, cx),
-            CtxRow::DesktopApp { app, .. } => {
+            CtxRow::DesktopApp {
+                app, set_default, ..
+            } => {
                 let app = app.clone();
-                self.run_ctx_desktop_app(&app, cx);
+                let set_default = *set_default;
+                self.run_ctx_desktop_app(&app, set_default, cx);
             }
             CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
             CtxRow::Sort { choice, .. } => self.run_ctx_sort(*choice, cx),
@@ -2682,9 +2725,22 @@ impl App {
     pub(crate) fn run_ctx_desktop_app(
         &mut self,
         app: &atlas_core::fs::desktop_apps::DesktopApp,
+        set_default: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some(state) = self.ctx_menu.take() {
+            if set_default {
+                if let Some(first) = state.paths.first() {
+                    match atlas_core::fs::desktop_apps::set_default_app_for_file(app, first) {
+                        Ok(()) => {
+                            self.toast_info(format!("Set {} as default", app.name));
+                        }
+                        Err(err) => {
+                            self.toast_error(format!("Could not set default app: {err}"));
+                        }
+                    }
+                }
+            }
             let _ = atlas_core::fs::desktop_apps::launch_desktop_app(app, &state.paths);
         }
 
@@ -2819,6 +2875,41 @@ impl App {
             AtlasCmd::UnlockFolder => {
                 if let Some(path) = menu_paths.first() {
                     self.try_open_vault(path);
+                }
+            }
+            AtlasCmd::SetFolderIcon => {
+                if let [folder] = menu_paths.as_slice() {
+                    let folder = folder.clone();
+                    cx.spawn(async move |this, cx| {
+                        let picked = rfd::AsyncFileDialog::new()
+                            .add_filter(
+                                "Icons & Images",
+                                &["png", "ico", "svg", "webp", "jpg", "jpeg"],
+                            )
+                            .pick_file()
+                            .await
+                            .map(|h| h.path().to_path_buf());
+                        let Some(icon_path) = picked else {
+                            return;
+                        };
+                        let _ = this.update(cx, |this, cx| {
+                            this.state
+                                .settings
+                                .set_custom_folder_icon(&folder, Some(icon_path.clone()));
+                            atlas_core::util::config::save_settings(&this.state.settings);
+                            this.thumb_textures.remove(&icon_path);
+                            this.request_thumbnail(&icon_path);
+                            this.notify_all_panes(cx);
+                        });
+                    })
+                    .detach();
+                }
+            }
+            AtlasCmd::ResetFolderIcon => {
+                if let [folder] = menu_paths.as_slice() {
+                    self.state.settings.set_custom_folder_icon(folder, None);
+                    atlas_core::util::config::save_settings(&self.state.settings);
+                    self.notify_all_panes(cx);
                 }
             }
             AtlasCmd::ExtractHere => {

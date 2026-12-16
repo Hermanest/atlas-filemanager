@@ -87,6 +87,13 @@ struct DgChevronSlot {
     idx: usize,
 }
 
+#[derive(Default)]
+struct CrumbScrollState {
+    /// Pixels scrolled left from the tail (0.0 = rightmost/current folder visible).
+    offset_from_right: f32,
+    last_key: (usize, String),
+}
+
 pub(crate) struct DgChromePrepaint {
     hitbox: Hitbox,
     nav_buttons: Vec<DgNavButtonSlot>,
@@ -95,6 +102,8 @@ pub(crate) struct DgChromePrepaint {
     chevron_slots: Vec<DgChevronSlot>,
     /// Filled "address field" behind the breadcrumb segments.
     field: Option<Slot>,
+    /// Maximum horizontal scroll distance for the breadcrumb strip.
+    crumb_max_scroll: f32,
     strip_h: f32,
     radius: f32,
     all_hits: Vec<(Slot, DgNavAction)>,
@@ -210,6 +219,7 @@ impl Element for DgChromeElement {
                 seg_lines: Vec::new(),
                 chevron_slots: Vec::new(),
                 field: None,
+                crumb_max_scroll: 0.0,
                 strip_h: 0.0,
                 radius: 0.0,
                 all_hits: Vec::new(),
@@ -334,6 +344,27 @@ impl Element for DgChromeElement {
         let mut seg_lines = Vec::new();
         let mut seg_slots = Vec::new();
         let mut chevron_slots = Vec::new();
+        let mut crumb_max_scroll = 0.0_f32;
+
+        let crumb_scroll = window.use_keyed_state(
+            SharedString::from(format!("chrome-crumb-scroll-{}", self.pane_id.0)),
+            cx,
+            |_, _| CrumbScrollState::default(),
+        );
+        let path_key = (
+            self.segments.len(),
+            self.segments
+                .last()
+                .map(|s| s.label.clone())
+                .unwrap_or_default(),
+        );
+        let mut offset_from_right = crumb_scroll.update(cx, |st, _| {
+            if st.last_key != path_key {
+                st.last_key = path_key;
+                st.offset_from_right = 0.0;
+            }
+            st.offset_from_right
+        });
 
         if !self.segments.is_empty() {
             let y_seg = (strip_h - seg_h) * 0.5;
@@ -361,29 +392,28 @@ impl Element for DgChromeElement {
                     }
                 }
             } else {
-                // Standard mode: cut all segments that fit from left to right
+                // Measure all segments on a virtual horizontal strip so deep paths
+                // stay scrollable and default to showing the current (rightmost) folder.
+                let base_x = slicer.x;
+                let avail_w = (slicer.w - field_inset).max(0.0);
+                let mut cursor_x = 0.0_f32;
+                let mut raw_segs: Vec<(Slot, usize, ShapedLine)> =
+                    Vec::with_capacity(self.segments.len());
+                let mut raw_chevrons: Vec<DgChevronSlot> = Vec::new();
+
                 for (i, seg) in self.segments.iter().enumerate() {
                     if i > 0 {
-                        if slicer.w < chevron_w + 20.0 * zoom {
-                            break;
-                        }
-                        let mut ch_slot = slicer.cut_left(chevron_w);
-                        ch_slot.y = y_seg;
-                        ch_slot.h = seg_h;
+                        let ch_slot = Slot::new(cursor_x, y_seg, chevron_w, seg_h);
+                        cursor_x += chevron_w;
                         if let Some(parent) = &seg.parent_dir {
-                            chevron_slots.push(DgChevronSlot {
+                            raw_chevrons.push(DgChevronSlot {
                                 slot: ch_slot,
                                 dir: parent.clone(),
                                 idx: i,
                             });
                         }
                     }
-                    if slicer.w < 16.0 * zoom {
-                        break;
-                    }
-                    let avail_w = (slicer.w - seg_pad * 2.0)
-                        .min(max_seg - seg_pad * 2.0)
-                        .max(0.0);
+                    let text_budget = (max_seg - seg_pad * 2.0).max(0.0);
                     let line = shape_text_truncated(
                         &seg.label,
                         &font,
@@ -393,23 +423,38 @@ impl Element for DgChromeElement {
                         } else {
                             self.fg
                         },
-                        avail_w,
+                        text_budget,
                         window,
                     );
                     let text_w = line_width(&line);
-                    let target_w = (text_w + seg_pad * 2.0)
-                        .clamp_lenient(24.0 * zoom, max_seg)
-                        .min(slicer.w);
+                    let target_w = (text_w + seg_pad * 2.0).clamp_lenient(24.0 * zoom, max_seg);
+                    let slot = Slot::new(cursor_x, y_seg, target_w, seg_h);
+                    cursor_x += target_w + 4.0 * zoom;
+                    raw_segs.push((slot, i, line));
+                }
 
-                    let mut slot = slicer.cut_left(target_w);
-                    if slot.w < 16.0 * zoom {
-                        break;
+                let total_w = (cursor_x - 4.0 * zoom).max(0.0);
+                crumb_max_scroll = (total_w - avail_w).max(0.0);
+                offset_from_right = offset_from_right.clamp(0.0, crumb_max_scroll);
+                crumb_scroll.update(cx, |st, _| {
+                    st.offset_from_right = offset_from_right;
+                });
+                let scroll_left = crumb_max_scroll - offset_from_right;
+                let clip_left = base_x;
+                let clip_right = base_x + avail_w;
+
+                for mut ch in raw_chevrons {
+                    ch.slot.x = base_x + ch.slot.x - scroll_left;
+                    if ch.slot.x + ch.slot.w > clip_left && ch.slot.x < clip_right {
+                        chevron_slots.push(ch);
                     }
-                    slot.y = y_seg;
-                    slot.h = seg_h;
-                    seg_slots.push((slot, i));
-                    seg_lines.push(line);
-                    let _ = slicer.cut_left(4.0 * zoom);
+                }
+                for (mut slot, i, line) in raw_segs {
+                    slot.x = base_x + slot.x - scroll_left;
+                    if slot.x + slot.w > clip_left && slot.x < clip_right {
+                        seg_slots.push((slot, i));
+                        seg_lines.push(line);
+                    }
                 }
             }
         }
@@ -516,6 +561,7 @@ impl Element for DgChromeElement {
             seg_lines,
             chevron_slots,
             field,
+            crumb_max_scroll,
             strip_h,
             radius,
             all_hits,
@@ -648,7 +694,11 @@ impl Element for DgChromeElement {
             }
 
             // The location strip is read-only; editing belongs to the location finder.
-            {
+            let crumb_clip = prepaint
+                .field
+                .map(|f| f.to_bounds(origin))
+                .unwrap_or(bounds);
+            window.paint_layer(crumb_clip, |window| {
                 // Paint chevrons with hover highlight
                 for ch in &prepaint.chevron_slots {
                     if ch.slot.w < 8.0 * zoom {
@@ -693,8 +743,45 @@ impl Element for DgChromeElement {
                         );
                     });
                 }
-            }
+            });
         });
+
+        // Horizontal scroll over the breadcrumb field when paths overflow.
+        if prepaint.crumb_max_scroll > 0.0 {
+            if let Some(field_slot) = prepaint.field {
+                let field_bounds = field_slot.to_bounds(origin);
+                let max_scroll = prepaint.crumb_max_scroll;
+                let crumb_scroll = window.use_keyed_state(
+                    SharedString::from(format!("chrome-crumb-scroll-{}", self.pane_id.0)),
+                    cx,
+                    |_, _| CrumbScrollState::default(),
+                );
+                window.on_mouse_event::<gpui::ScrollWheelEvent>(move |ev, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || !field_bounds.contains(&ev.position) {
+                        return;
+                    }
+                    let delta = ev.delta.pixel_delta(px(28.0));
+                    let dx = f32::from(delta.x);
+                    let dy = f32::from(delta.y);
+                    // Vertical wheel scrolls left (up/positive) or right (down/negative);
+                    // horizontal wheel/trackpad scrolls directly.
+                    let step = if dx.abs() > dy.abs() { dx } else { dy };
+                    if step.abs() < 0.1 {
+                        return;
+                    }
+                    let changed = crumb_scroll.update(cx, |st, _| {
+                        let next = (st.offset_from_right + step).clamp(0.0, max_scroll);
+                        let moved = (next - st.offset_from_right).abs() > 0.1;
+                        st.offset_from_right = next;
+                        moved
+                    });
+                    if changed {
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                });
+            }
+        }
 
         // Handle Clicks via window mouse down listener
         if let Some(app_entity) = self.app.upgrade() {

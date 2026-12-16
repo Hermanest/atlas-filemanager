@@ -174,6 +174,9 @@ pub struct Settings {
     pub show_folder_sizes: bool,
     /// Convert / Actions radial menu preferences.
     pub ring: RingPrefs,
+    /// User-assigned custom icons for specific folders (`folder_path -> icon_image_path`).
+    #[serde(default)]
+    pub custom_folder_icons: std::collections::BTreeMap<String, String>,
 }
 
 /// Convert / Actions ring preferences. Unknown action ids (from a newer or
@@ -254,6 +257,41 @@ impl Settings {
     pub fn single_click_opens_folder(&self, is_dir: bool, clicks: usize, modified: bool) -> bool {
         self.single_click_folders_only && is_dir && clicks == 1 && !modified
     }
+
+    /// Normalize a folder path key for `custom_folder_icons` lookup.
+    fn folder_icon_key(folder: &std::path::Path) -> String {
+        let s = folder.to_string_lossy();
+        let trimmed = s.trim_end_matches(['/', '\\']);
+        #[cfg(windows)]
+        {
+            trimmed.to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn custom_folder_icon(&self, folder: &std::path::Path) -> Option<std::path::PathBuf> {
+        let key = Self::folder_icon_key(folder);
+        self.custom_folder_icons
+            .get(&key)
+            .map(std::path::PathBuf::from)
+    }
+
+    pub fn set_custom_folder_icon(
+        &mut self,
+        folder: &std::path::Path,
+        icon: Option<std::path::PathBuf>,
+    ) {
+        let key = Self::folder_icon_key(folder);
+        if let Some(icon_path) = icon {
+            self.custom_folder_icons
+                .insert(key, icon_path.to_string_lossy().into_owned());
+        } else {
+            self.custom_folder_icons.remove(&key);
+        }
+    }
     /// Snapshot the per-profile view/layout knobs out of the live settings.
     pub fn workspace(&self) -> Workspace {
         Workspace {
@@ -333,6 +371,7 @@ impl Default for Settings {
             guide_done: Vec::new(),
             vim_mode: false,
             ring: RingPrefs::default(),
+            custom_folder_icons: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -415,6 +454,24 @@ mod tests {
         let json = r#"{"grid_spacing": 24.0}"#;
         let s: Settings = serde_json::from_str(json).unwrap();
         assert!((s.grid_spacing - 24.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn custom_folder_icons_round_trip_and_reset() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        let folder = std::path::Path::new("/tmp/projects");
+        let icon = std::path::PathBuf::from("/tmp/star.png");
+        assert!(settings.custom_folder_icon(folder).is_none());
+        settings.set_custom_folder_icon(folder, Some(icon.clone()));
+        assert_eq!(settings.custom_folder_icon(folder), Some(icon));
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            loaded.custom_folder_icon(folder),
+            Some(std::path::PathBuf::from("/tmp/star.png"))
+        );
+        settings.set_custom_folder_icon(folder, None);
+        assert!(settings.custom_folder_icon(folder).is_none());
     }
 
     #[test]

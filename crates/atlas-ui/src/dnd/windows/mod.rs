@@ -140,7 +140,7 @@ unsafe extern "system" fn atlas_wndproc(
                     start_drag_archive(pd.hwnd, &items, pd.queue.as_ref());
                 }
             } else if !pd.paths.is_empty() {
-                start_drag_copy_only(pd.hwnd, &pd.paths);
+                start_drag_files(pd.hwnd, &pd.paths);
             }
             // DoDragDrop's nested message loop consumes the real WM_LBUTTONUP that
             // ends the drag, so gpui never sees it and leaves cx.active_drag set,
@@ -390,8 +390,19 @@ fn push_event(queue: Option<&DndQueue>, event: DndEvent) {
     }
 }
 
-/// Outgoing file drags copy. Internal moves are explicitly handled by Atlas's
-/// drop target; external consumers cannot authorize deletion of the originals.
+/// Outgoing drag for real filesystem files.
+///
+/// Advertises `COPY | MOVE | LINK` so Windows Explorer / Desktop can perform its
+/// native optimized move on the same volume (and copy across volumes), while
+/// Atlas still never deletes source files based on `DoDragDrop`'s return value.
+pub fn start_drag_files(hwnd_raw: isize, paths: &[PathBuf]) {
+    let allowed = DROPEFFECT_COPY
+        | windows::Win32::System::Ole::DROPEFFECT_MOVE
+        | windows::Win32::System::Ole::DROPEFFECT_LINK;
+    let _ = start_drag_real(hwnd_raw, paths, allowed);
+}
+
+/// Outgoing copy-only drag (used for temporary extracted archive entries).
 pub fn start_drag_copy_only(hwnd_raw: isize, paths: &[PathBuf]) {
     let _ = start_drag_real(hwnd_raw, paths, DROPEFFECT_COPY);
 }

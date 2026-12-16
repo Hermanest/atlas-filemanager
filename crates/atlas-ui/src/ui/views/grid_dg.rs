@@ -1564,7 +1564,14 @@ impl App {
                     continue;
                 };
                 if entry.kind() == FileKind::Dir {
-                    request_folder_icon |= windows_theme;
+                    if let Some(icon_path) = self.state.settings.custom_folder_icon(&entry.path()) {
+                        all_visible.push(icon_path.clone());
+                        if !self.thumb_textures.contains_key(&icon_path) {
+                            imgs.push((icon_path, ahead));
+                        }
+                    } else {
+                        request_folder_icon |= windows_theme;
+                    }
                     continue;
                 }
 

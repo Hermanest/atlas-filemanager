@@ -5,6 +5,27 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+### Added
+
+- Custom icons per folder: right-click any folder → **Change folder icon…** to assign a custom PNG, ICO, SVG, WEBP or JPG icon (with **Reset folder icon** to restore the default) across Grid, List and Details views.
+- Breadcrumb / path bar is now horizontally scrollable with the mouse wheel or trackpad and stays anchored to the current folder so deep paths are never cut off (#112).
+- Linux: **Always open with…** entries in the **Open with** menu update `~/.config/mimeapps.list` to set the default application for that file type (#113).
+- Linux: mounted GVfs volumes (Android MTP devices, cameras, SMB/SFTP) now appear in the sidebar's **Drives** section (#118).
+
+### Fixed
+
+- Windows (Microsoft Store / MSIX): settings and profiles now persist reliably inside MSIX-redirected AppData (#116).
+- Windows: dragging files from Atlas to the Desktop or Explorer now moves on the same volume and copies across volumes instead of always copying.
+- Windows: dragging audio or other files into Win32/Delphi applications such as FL Studio no longer shows a prohibited cursor (`lindex == 0`, `tymed` validation and `FileNameW` support).
+- Switching between Grid, List and Details views resets stale scroll offsets, and compact List view now includes a horizontal scrollbar so items never disappear off-screen (#111).
+- Clicking the **Modified** or **Size** column header in Details view now defaults to descending order on first click, matching the Sort menu.
+- Linux (GVfs / MTP): copying files ≤ 8 MiB to MTP devices no longer fails with `Operation not supported` when `chmod` is unsupported, and deleting to trash reports trash-unsupported cleanly (#119).
+- Linux (Cloud): stale FUSE mount points are automatically unmounted before remounting so Google Drive / cloud remotes no longer fail with `directory already mounted` (#109).
+- Linux (Search): `atlas-search-service` now enforces a safe inotify watch budget (25% of `fs.inotify.max_user_watches`, capped at 16,384, overridable via `ATLAS_MAX_INOTIFY_WATCHES`), skips additional cache/build trees, and recreates its watcher on full re-crawls (#110).
+- Linux (X11): dragging images from web browsers into Atlas now supports `image/*` XDND payloads and falls back when `text/uri-list` only contains a web URL (#108).
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
