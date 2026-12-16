@@ -677,12 +677,17 @@ fn saved_window_bounds(cx: &GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> 
         gpui::point(px(saved.x), px(saved.y)),
         size(px(saved.width.max(900.)), px(saved.height.max(560.))),
     );
+    // The backend accepts bounds only on the display holding their center.
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| display.bounds().contains(&bounds.center()))?;
     // The title bar must be reachable, or the window could not be dragged back.
     let title_bar = gpui::Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
-    let display = cx.displays().into_iter().find(|display| {
-        let visible = display.bounds().intersect(&title_bar);
-        f32::from(visible.size.width) >= 100. && f32::from(visible.size.height) >= 20.
-    })?;
+    let visible = display.bounds().intersect(&title_bar);
+    if f32::from(visible.size.width) < 100. || f32::from(visible.size.height) < 20. {
+        return None;
+    }
     Some((
         if saved.maximized {
             WindowBounds::Maximized(bounds)
