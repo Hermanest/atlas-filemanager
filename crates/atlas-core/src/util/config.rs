@@ -102,9 +102,28 @@ fn read_or_default<T: DeserializeOwned + Default>(file: &str) -> T {
 }
 
 /// Read an optional JSON blob — `None` if the file is missing or unparseable.
+/// Falls back to the `.bak` copy that `write_atomic` keeps where a plain rename
+/// is impossible (MSIX), so an interrupted copy never costs the user their data.
 fn read_opt<T: DeserializeOwned>(file: &str) -> Option<T> {
-    let path = config_dir().join(file);
-    let bytes = std::fs::read(&path).ok()?;
+    read_with_backup(&config_dir().join(file))
+}
+
+fn read_with_backup<T: DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    parse_json(path).or_else(|| parse_json(&backup_path(path)))
+}
+
+fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bak");
+    name.into()
+}
+
+fn is_valid_json(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok())
+}
+
+fn parse_json<T: DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
     match serde_json::from_slice(&bytes) {
         Ok(value) => Some(value),
         Err(e) => {
@@ -157,6 +176,21 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
                     std::thread::sleep(delay);
                     delay *= 2;
                 }
+                // MSIX-packaged builds: AppData virtualization refuses the plain rename.
+                // That replace is a copy and can be cut short, so keep the old
+                // complete file as `.bak` for `read_opt` to fall back on.
+                Err(error) if error.error.raw_os_error() == Some(17) => {
+                    // Never overwrite a good backup with a corrupt primary, and
+                    // never start the copy without a backup of a good primary.
+                    if is_valid_json(path) {
+                        std::fs::copy(path, backup_path(path))?;
+                    }
+                    atlas_win_space::persistence::replace_file_copy_allowed(
+                        error.file.path(),
+                        path,
+                    )?;
+                    break;
+                }
                 Err(error) => return Err(error.error),
             }
         }
@@ -196,25 +230,38 @@ pub fn save_session(tree: &atlas_model::layout_tree::Tree<TabData>) {
 
 pub fn load_profiles() -> ProfileManager {
     let path = config_dir().join("profiles.json");
-    let bytes = std::fs::read(&path).ok();
-    let needs_persist = match bytes.as_deref() {
-        Some(raw) => match serde_json::from_slice::<serde_json::Value>(raw) {
-            Ok(value) => value
-                .get("profiles")
-                .and_then(serde_json::Value::as_array)
-                .is_none_or(|profiles| {
-                    profiles.is_empty()
-                        || profiles.iter().any(|profile| {
-                            profile
-                                .get("id")
-                                .and_then(serde_json::Value::as_str)
-                                .is_none_or(str::is_empty)
-                        })
-                }),
-            Err(_) => true,
-        },
-        None => true,
+    // A corrupt primary (interrupted MSIX copy) is recovered from `.bak`.
+    let readable = |p: &std::path::Path| {
+        std::fs::read(p)
+            .ok()
+            .filter(|b| serde_json::from_slice::<ProfileManager>(b).is_ok())
     };
+    let (bytes, from_backup) = match readable(&path) {
+        Some(bytes) => (Some(bytes), false),
+        None => match readable(&backup_path(&path)) {
+            Some(bytes) => (Some(bytes), true),
+            None => (std::fs::read(&path).ok(), false),
+        },
+    };
+    let needs_persist = from_backup
+        || match bytes.as_deref() {
+            Some(raw) => match serde_json::from_slice::<serde_json::Value>(raw) {
+                Ok(value) => value
+                    .get("profiles")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|profiles| {
+                        profiles.is_empty()
+                            || profiles.iter().any(|profile| {
+                                profile
+                                    .get("id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .is_none_or(str::is_empty)
+                            })
+                    }),
+                Err(_) => true,
+            },
+            None => true,
+        };
     let profiles: ProfileManager = bytes
         .as_deref()
         .and_then(|raw| match serde_json::from_slice(raw) {
@@ -347,6 +394,26 @@ pub fn save_network_shares(shares: &[atlas_model::network_share::NetworkShare]) 
 #[cfg(test)]
 mod tests {
     use super::write_atomic;
+
+    #[test]
+    fn only_complete_json_counts_as_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.json");
+        assert!(!super::is_valid_json(&file));
+        std::fs::write(&file, b"{\"half").unwrap();
+        assert!(!super::is_valid_json(&file));
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(super::is_valid_json(&file));
+    }
+
+    #[test]
+    fn corrupt_file_falls_back_to_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("profiles.json");
+        std::fs::write(&file, b"{\"half").unwrap();
+        std::fs::write(super::backup_path(&file), b"[1,2]").unwrap();
+        assert_eq!(super::read_with_backup::<Vec<u8>>(&file), Some(vec![1, 2]));
+    }
 
     #[test]
     fn custom_theme_save_roundtrips_and_preserves_bundled_presets() {
