@@ -364,7 +364,8 @@ fn set_enabled_at(
     };
     let target = Key::open(target_path, true)?.expect("created registry key");
     let existing_owner = backup.get("AtlasCommand")?.is_some();
-    if existing_owner && !owned(&target, &backup)? {
+    let is_owner = existing_owner && owned(&target, &backup)?;
+    if !enabled && existing_owner && !is_owner {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Shell command was changed by another application; its command was preserved",
@@ -372,7 +373,7 @@ fn set_enabled_at(
     }
     if enabled {
         let command = command_with_args(executable, args)?;
-        if !existing_owner {
+        if !is_owner {
             save_original(&backup, "Command", target.get("")?.as_ref())?;
             save_original(&backup, "Delegate", target.get(DELEGATE)?.as_ref())?;
         }
@@ -501,6 +502,12 @@ mod tests {
         let other = Value::text("other.exe");
         target.set("", Some(&other)).unwrap();
         assert!(set_enabled_at(&target_path, &backup_path, exe, None, false).is_err());
+        assert_eq!(target.get("").unwrap(), Some(other.clone()));
+        // Re-enabling Atlas after another app took over succeeds, backs up the
+        // newer owner, and restores it if Atlas is disabled afterwards (#103).
+        set_enabled_at(&target_path, &backup_path, exe, None, true).unwrap();
+        assert_eq!(target.get("").unwrap(), Some(command(exe).unwrap()));
+        set_enabled_at(&target_path, &backup_path, exe, None, false).unwrap();
         assert_eq!(target.get("").unwrap(), Some(other));
     }
 

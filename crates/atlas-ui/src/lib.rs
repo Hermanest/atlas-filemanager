@@ -321,6 +321,14 @@ pub fn run_with_options(
     );
 
     let mut application = gpui_platform::application().with_assets(crate::assets::AtlasAssets);
+    #[cfg(windows)]
+    {
+        // Always use Explicit quit mode on Windows so toggling "Run in system tray"
+        // takes effect immediately without restarting. When neither warm_resident
+        // nor run_in_system_tray is active, closing the last window calls cx.quit().
+        application = application.with_quit_mode(gpui::QuitMode::Explicit);
+    }
+    #[cfg(not(windows))]
     if warm_resident {
         application = application.with_quit_mode(gpui::QuitMode::Explicit);
     }
@@ -413,7 +421,10 @@ pub fn run_with_options(
         cx.on_action(|_: &Quit, cx: &mut GpuiApp| {
             // Keep copied files available to other apps after Atlas exits.
             #[cfg(windows)]
-            crate::dnd::windows::ole_clipboard::flush();
+            {
+                crate::dnd::windows::ole_clipboard::flush();
+                atlas_win_space::tray::shutdown();
+            }
             cx.quit();
         });
 
@@ -422,6 +433,11 @@ pub fn run_with_options(
         #[cfg(not(feature = "ui-lab"))]
         let hidden_preview_lab = false;
         let preloaded = startup_io.ok().and_then(|t| t.join().ok());
+        #[cfg(windows)]
+        let initial_tray_enabled = !hidden_preview_lab
+            && preloaded
+                .as_ref()
+                .is_some_and(|p| p.settings.run_in_system_tray);
         if !start_in_background {
             open_atlas_window(
                 cx,
@@ -455,7 +471,7 @@ pub fn run_with_options(
                 let _ = ipc_tx.send(paths);
             });
             let ipc_handle = handle.clone();
-            let ipc_liquid_glass = shared_liquid_glass;
+            let ipc_liquid_glass = shared_liquid_glass.clone();
             cx.spawn(async move |cx| {
                 while let Ok(paths) = ipc_rx.recv_async().await {
                     let opened_at = Instant::now();
@@ -474,6 +490,102 @@ pub fn run_with_options(
                             warm_resident,
                         );
                         cx.activate(true);
+                    });
+                }
+            })
+            .detach();
+
+            // System tray icon controller (opt-in via Settings → General → Run in system tray).
+            let (tray_tx, tray_rx) = flume::unbounded::<atlas_win_space::tray::TrayCommand>();
+            atlas_win_space::tray::init(
+                atlas_win_space::tray::TrayLabels {
+                    open: rust_i18n::t!("tray_open").into_owned(),
+                    new_window: rust_i18n::t!("tray_new_window").into_owned(),
+                    settings: rust_i18n::t!("tray_settings").into_owned(),
+                    quit: rust_i18n::t!("tray_quit").into_owned(),
+                },
+                move |cmd| {
+                    let _ = tray_tx.send(cmd);
+                },
+            );
+            if initial_tray_enabled {
+                atlas_win_space::tray::set_enabled(true);
+            }
+            let tray_handle = handle.clone();
+            let tray_liquid_glass = shared_liquid_glass;
+            cx.spawn(async move |cx| {
+                use atlas_win_space::tray::TrayCommand;
+                while let Ok(cmd) = tray_rx.recv_async().await {
+                    let rt_handle = tray_handle.clone();
+                    let lg = tray_liquid_glass.clone();
+                    let _ = cx.update(move |cx| match cmd {
+                        TrayCommand::Open => {
+                            if let Some(win) = cx.windows().into_iter().next() {
+                                let _ = win.update(cx, |_, window, _| {
+                                    window.activate();
+                                });
+                                cx.activate(true);
+                            } else {
+                                let preloaded = load_warm_preloaded(true, lg.clone());
+                                open_atlas_window(
+                                    cx,
+                                    rt_handle,
+                                    Some(preloaded),
+                                    lg,
+                                    Instant::now(),
+                                    Vec::new(),
+                                    false,
+                                    warm_resident,
+                                );
+                                cx.activate(true);
+                            }
+                        }
+                        TrayCommand::NewWindow => {
+                            let preloaded = load_warm_preloaded(true, lg.clone());
+                            open_atlas_window(
+                                cx,
+                                rt_handle,
+                                Some(preloaded),
+                                lg,
+                                Instant::now(),
+                                Vec::new(),
+                                false,
+                                warm_resident,
+                            );
+                            cx.activate(true);
+                        }
+                        TrayCommand::OpenSettings => {
+                            if let Some(win) = cx.windows().into_iter().next() {
+                                let _ = win.update(cx, |_, window, cx| {
+                                    window.activate();
+                                    window.dispatch_action(Box::new(OpenSettings), cx);
+                                });
+                                cx.activate(true);
+                            } else {
+                                let preloaded = load_warm_preloaded(true, lg.clone());
+                                open_atlas_window(
+                                    cx,
+                                    rt_handle,
+                                    Some(preloaded),
+                                    lg,
+                                    Instant::now(),
+                                    Vec::new(),
+                                    false,
+                                    warm_resident,
+                                );
+                                if let Some(win) = cx.windows().into_iter().next() {
+                                    let _ = win.update(cx, |_, window, cx| {
+                                        window.dispatch_action(Box::new(OpenSettings), cx);
+                                    });
+                                }
+                                cx.activate(true);
+                            }
+                        }
+                        TrayCommand::Quit => {
+                            crate::dnd::windows::ole_clipboard::flush();
+                            atlas_win_space::tray::shutdown();
+                            cx.quit();
+                        }
                     });
                 }
             })
@@ -879,8 +991,14 @@ fn open_atlas_window(
         let weak_app = view.downgrade();
         let closing_app = view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            #[cfg(windows)]
+            let mut close_to_tray = false;
             let allowed = closing_app
                 .update(cx, |app, cx| {
+                    #[cfg(windows)]
+                    {
+                        close_to_tray = app.state.settings.run_in_system_tray;
+                    }
                     let allowed = app.close_native_vault(false);
                     // The title-bar close destroys the window (and this
                     // view) before `on_app_quit` runs, so persist here.
@@ -895,17 +1013,27 @@ fn open_atlas_window(
                 save_window_placement(window);
             }
             #[cfg(windows)]
-            if allowed && warm_resident && cx.windows().len() <= 1 {
-                // Trim idle working set shortly after the last window closes so
-                // the warm-resident host stays around ~15-25 MB RAM.
+            if allowed && cx.windows().len() <= 1 {
+                let keep_alive = warm_resident || close_to_tray;
+                // Trim idle working set when staying resident, or exit cleanly
+                // once the last window finishes closing.
                 cx.spawn(async move |cx| {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(500))
+                        .timer(std::time::Duration::from_millis(if keep_alive {
+                            500
+                        } else {
+                            50
+                        }))
                         .await;
-                    let should_trim = cx.update(|cx| cx.windows().is_empty());
-                    if should_trim {
-                        atlas_win_space::single_instance::trim_working_set();
-                    }
+                    let _ = cx.update(|cx| {
+                        if cx.windows().is_empty() {
+                            if keep_alive {
+                                atlas_win_space::single_instance::trim_working_set();
+                            } else {
+                                cx.quit();
+                            }
+                        }
+                    });
                 })
                 .detach();
             }
@@ -929,7 +1057,10 @@ fn open_atlas_window(
             // OS end-session exits the process from inside gpui, so this,
             // not the end of `main`, is the last orderly point.
             #[cfg(windows)]
-            atlas_win_space::crash::mark_clean_exit();
+            {
+                atlas_win_space::tray::shutdown();
+                atlas_win_space::crash::mark_clean_exit();
+            }
             std::future::ready(())
         })
         .detach();

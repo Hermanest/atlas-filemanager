@@ -50,6 +50,7 @@ pub mod recycle;
 pub mod shell_new;
 pub mod single_instance;
 pub mod storage;
+pub mod tray;
 pub mod vault_driver;
 pub mod vault_safety;
 

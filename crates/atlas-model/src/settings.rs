@@ -177,6 +177,11 @@ pub struct Settings {
     /// User-assigned custom icons for specific folders (`folder_path -> icon_image_path`).
     #[serde(default)]
     pub custom_folder_icons: std::collections::BTreeMap<String, String>,
+    /// Windows: keep Atlas in the system tray (notification area) so closing
+    /// the last window hides the taskbar button and leaves Atlas ready to open
+    /// instantly from the tray (#74).
+    #[serde(default)]
+    pub run_in_system_tray: bool,
 }
 
 /// Convert / Actions ring preferences. Unknown action ids (from a newer or
@@ -372,6 +377,7 @@ impl Default for Settings {
             vim_mode: false,
             ring: RingPrefs::default(),
             custom_folder_icons: std::collections::BTreeMap::new(),
+            run_in_system_tray: false,
         }
     }
 }
