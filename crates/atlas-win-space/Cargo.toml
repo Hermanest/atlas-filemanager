@@ -8,10 +8,11 @@ homepage = "https://atlasnative.com"
 
 [target.'cfg(windows)'.dependencies]
 atlas-model = { path = "../atlas-model", default-features = false }
+tracing.workspace = true
 windows = { version = "0.61", features = [
     "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole",
     "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common",
-    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_FileSystem",
     "Win32_Media_MediaFoundation",
     "Data_Pdf", "Storage", "Storage_Streams",
     "Media_Ocr", "Graphics_Imaging", "Globalization",

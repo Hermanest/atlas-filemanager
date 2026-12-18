@@ -1,8 +1,13 @@
-//! Packaged (MSIX) Win+E integration using `windows.startupTask` + a lightweight
-//! `WH_KEYBOARD_LL` shortcut helper. Writes zero registry keys and requires no
-//! `unvirtualizedResources` capability; uninstalling the MSIX package automatically
-//! terminates the helper and removes the startup task, restoring Windows Explorer's
-//! default Win+E behavior immediately.
+//! Win+E shortcut helper: a lightweight `WH_KEYBOARD_LL` listener process.
+//! - Packaged (MSIX) builds start it through `windows.startupTask`. Writes zero
+//!   registry keys and requires no `unvirtualizedResources` capability;
+//!   uninstalling the MSIX package automatically terminates the helper and
+//!   removes the startup task, restoring Windows Explorer's default Win+E
+//!   behavior immediately.
+//! - Unpackaged (Inno) builds start it from a per-user Startup-folder shortcut (managed in
+//!   `integration.rs`) alongside the Explorer CLSID override, because newer
+//!   Windows 11 builds can launch File Explorer for Win+E directly without
+//!   consulting that CLSID's shell verbs.
 use std::{
     ffi::OsStr,
     io,
@@ -23,12 +28,17 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT,
+        WAIT_OBJECT_0, WPARAM,
     },
     System::{
         LibraryLoader::GetModuleHandleW,
         SystemInformation::GetTickCount64,
-        Threading::{CreateMutexW, CREATE_NO_WINDOW},
+        Threading::{
+            CreateMutexW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+            CREATE_NO_WINDOW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
     },
     UI::{
         Input::KeyboardAndMouse::{
@@ -38,12 +48,12 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             AllowSetForegroundWindow, CallNextHookEx, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW, PostMessageW,
-            PostQuitMessage, RegisterClassExW, SetWindowsHookExW, TranslateMessage,
-            UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION, KBDLLHOOKSTRUCT,
-            LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
-            WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SYSKEYDOWN,
-            WM_SYSKEYUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+            DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW, GetWindowThreadProcessId,
+            PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowTextW, SetWindowsHookExW,
+            TranslateMessage, UnhookWindowsHookEx, UnregisterClassW, ASFW_ANY, HC_ACTION,
+            KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY,
+            WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+            WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -55,6 +65,11 @@ pub(super) const SESSION_ARG: &str = "--atlas-win-e-session";
 const STARTUP_TASK_ID: &str = "AtlasWinEHelper";
 const MUTEX_NAME: &str = r"Local\AtlasWinEHelperMutex_CuberLabs";
 const WINDOW_CLASS: &str = "AtlasWinEHelperWindow_CuberLabs";
+/// Unpackaged (Inno) helpers use their own names so a packaged Atlas never
+/// finds, closes or blocks an installer build's helper (and vice versa) when
+/// both are installed.
+const UNPACKAGED_MUTEX_NAME: &str = r"Local\AtlasWinEHelperMutex_CuberLabs_Unpackaged";
+const UNPACKAGED_WINDOW_CLASS: &str = "AtlasWinEHelperWindow_CuberLabs_Unpackaged";
 const WM_LAUNCH_ATLAS: u32 = WM_APP + 1;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
@@ -66,7 +81,7 @@ const VK_E: u32 = b'E' as u32;
 const VK_WIN_MASK: u16 = 0xE8;
 const ATLAS_MASK_EXTRA_INFO: usize = 0x4154_4C53_5745; // "ATLSWE"
 const LAUNCH_DEBOUNCE: Duration = Duration::from_millis(250);
-const HELPER_SYNC_TIMEOUT: Duration = Duration::from_millis(4000);
+pub(super) const HELPER_SYNC_TIMEOUT: Duration = Duration::from_millis(4000);
 
 static HELPER_HWND: AtomicIsize = AtomicIsize::new(0);
 static HELPER_HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -136,23 +151,101 @@ fn is_state_enabled(state: StartupTaskState) -> bool {
     state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
 }
 
-fn find_helper_window() -> HWND {
-    let class_name = wide(WINDOW_CLASS);
-    // The helper window is a hidden top-level window (not message-only) so it
-    // receives system broadcasts such as WM_POWERBROADCAST.
-    unsafe { FindWindowExW(0, 0, class_name.as_ptr(), null()) }
+fn window_class() -> &'static str {
+    if super::is_packaged() {
+        WINDOW_CLASS
+    } else {
+        UNPACKAGED_WINDOW_CLASS
+    }
 }
 
-fn spawn_helper_process() -> io::Result<()> {
+fn mutex_name() -> &'static str {
+    if super::is_packaged() {
+        MUTEX_NAME
+    } else {
+        UNPACKAGED_MUTEX_NAME
+    }
+}
+
+/// Find this flavor's helper window. The helper sets the window title to the
+/// class name only after its keyboard hook is installed, so a found window
+/// means the hook is live.
+pub(super) fn find_helper_window() -> HWND {
+    let class_name = wide(window_class());
+    // The helper window is a hidden top-level window (not message-only) so it
+    // receives system broadcasts such as WM_POWERBROADCAST.
+    unsafe { FindWindowExW(0, 0, class_name.as_ptr(), class_name.as_ptr()) }
+}
+
+/// Full path of the executable that owns a helper window.
+pub(super) fn helper_executable(hwnd: HWND) -> Option<std::path::PathBuf> {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid == 0 {
+        return None;
+    }
+    let process = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
+    if process.0 == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; 32_768];
+    let mut len = buffer.len() as u32;
+    if unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return None;
+    }
+    buffer.truncate(len as usize);
+    Some(std::path::PathBuf::from(
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&buffer),
+    ))
+}
+
+/// True when this process runs with the full token of a split (UAC) admin
+/// session, e.g. when an already elevated setup started it. A helper must not
+/// hook the keyboard from there: the Atlas windows it opens on Win+E would
+/// inherit administrator rights, and an unelevated Atlas could not close it.
+/// Accounts without a split token (UAC off) report `TokenElevationTypeDefault`.
+/// Errors when the token cannot be queried; callers then do not start a helper.
+pub(super) fn running_elevated_split_token() -> io::Result<bool> {
+    use windows_sys::Win32::{
+        Security::{GetTokenInformation, TokenElevationType, TokenElevationTypeFull, TOKEN_QUERY},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut token = 0;
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = OwnedHandle(token);
+    let mut elevation_type = 0;
+    let mut len = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevationType,
+            (&mut elevation_type as *mut i32).cast(),
+            size_of::<i32>() as u32,
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(elevation_type == TokenElevationTypeFull)
+}
+
+pub(super) fn spawn_helper_process() -> io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     Command::new(exe)
         .args([HELPER_ARG, SESSION_ARG])
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
-    Ok(())
+        .spawn()
 }
 
-fn wait_for_helper_state(want_running: bool, timeout: Duration) -> bool {
+pub(super) fn wait_for_helper_state(want_running: bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         let running = find_helper_window() != 0;
@@ -166,14 +259,48 @@ fn wait_for_helper_state(want_running: bool, timeout: Duration) -> bool {
     }
 }
 
-fn stop_helper_process() {
+/// Close this flavor's helper and wait until its process has exited.
+pub(super) fn stop_helper_process() -> io::Result<()> {
     let hwnd = find_helper_window();
     if hwnd != 0 {
+        // Open the helper process before closing its window so callers such as
+        // the uninstaller's `--atlas-restore-win-e` return only once atlas.exe
+        // is no longer running and can be deleted or replaced.
+        let mut pid = 0;
         unsafe {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            GetWindowThreadProcessId(hwnd, &mut pid);
         }
-        let _ = wait_for_helper_state(false, HELPER_SYNC_TIMEOUT);
+        let process = OwnedHandle(if pid == 0 {
+            0
+        } else {
+            unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }
+        });
+        if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
+            // Read the error first. A helper that exited on its own since it
+            // was found is not a failure; anything else (for example
+            // ERROR_ACCESS_DENIED from an elevated helper) is.
+            let error = io::Error::last_os_error();
+            let gone = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } == 0
+                || (process.0 != 0
+                    && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0);
+            return if gone { Ok(()) } else { Err(error) };
+        }
+        let window_closed = wait_for_helper_state(false, HELPER_SYNC_TIMEOUT);
+        let exited = if process.0 == 0 {
+            window_closed
+        } else {
+            let wait =
+                unsafe { WaitForSingleObject(process.0, HELPER_SYNC_TIMEOUT.as_millis() as u32) };
+            wait == WAIT_OBJECT_0
+        };
+        if !exited {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Atlas Win+E shortcut helper did not exit in time",
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Read packaged Win+E status from the MSIX `StartupTask` and keep the
@@ -258,7 +385,9 @@ pub(super) fn set_packaged_win_e_enabled(enabled: bool) -> io::Result<()> {
         Ok(())
     } else {
         let _ = disable_startup_task();
-        stop_helper_process();
+        if let Err(error) = stop_helper_process() {
+            tracing::warn!("Win+E helper: {error}");
+        }
         Ok(())
     }
 }
@@ -541,23 +670,32 @@ fn launch_atlas_window() {
 }
 
 /// Entry point for `atlas.exe --atlas-win-e-helper`, invoked either by Windows
-/// at logon via `windows.startupTask` or by Atlas when the user enables Win+E.
+/// at logon (packaged: `windows.startupTask`, unpackaged: the per-user Startup
+/// shortcut) or by Atlas when the user enables Win+E.
 pub(super) fn run_helper(from_session: bool) {
-    if !super::is_packaged() {
-        return;
-    }
     // When Windows launches the helper at logon, respect Settings / Task Manager
-    // if the user disabled the startup task. When Atlas just spawned the helper
-    // explicitly for the active session (`from_session`), skip the immediate
-    // query so we never race a momentarily stale AppModel state cache.
+    // if the user disabled the startup task, and exit if Win+E was turned off
+    // while a stale unpackaged Startup shortcut still points here. When Atlas just
+    // spawned the helper explicitly for the active session (`from_session`),
+    // skip the immediate query so we never race a momentarily stale AppModel
+    // state cache.
     if !from_session {
-        if let Ok(state) = query_startup_task_state() {
-            if state == StartupTaskState::Disabled || state == StartupTaskState::DisabledByUser {
-                return;
+        if super::is_packaged() {
+            if let Ok(state) = query_startup_task_state() {
+                if state == StartupTaskState::Disabled || state == StartupTaskState::DisabledByUser
+                {
+                    return;
+                }
             }
+        } else if !super::unpackaged_helper_wanted() {
+            return;
         }
     }
-    let mutex_name = wide(MUTEX_NAME);
+    // Never hook from an elevated token, nor when the token cannot be checked.
+    if !super::is_packaged() && !matches!(running_elevated_split_token(), Ok(false)) {
+        return;
+    }
+    let mutex_name = wide(mutex_name());
     let mutex = unsafe { CreateMutexW(null(), 0, mutex_name.as_ptr()) };
     if mutex == 0 {
         return;
@@ -584,7 +722,7 @@ pub(super) fn run_helper(from_session: bool) {
     });
 
     let hinstance = unsafe { GetModuleHandleW(null()) };
-    let class_name = wide(WINDOW_CLASS);
+    let class_name = wide(window_class());
     let mut wnd_class: WNDCLASSEXW = unsafe { zeroed() };
     wnd_class.cbSize = size_of::<WNDCLASSEXW>() as u32;
     wnd_class.lpfnWndProc = Some(helper_wnd_proc);
@@ -599,7 +737,7 @@ pub(super) fn run_helper(from_session: bool) {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
-            class_name.as_ptr(),
+            null(),
             0,
             0,
             0,
@@ -630,6 +768,23 @@ pub(super) fn run_helper(from_session: bool) {
         return;
     }
     HELPER_HOOK.store(hook, Ordering::Release);
+    // Publish the window to `find_helper_window()` only now that the hook is live.
+    let published = unsafe { SetWindowTextW(hwnd, class_name.as_ptr()) } != 0;
+    // Win+E may have been turned off (or the registration rolled back) while this
+    // helper was starting, after the caller found no window to close. Re-check
+    // now that the window is findable: a later turn-off stops it via the window.
+    if !published || (!super::is_packaged() && !super::unpackaged_helper_wanted()) {
+        let active_hook = HELPER_HOOK.swap(0, Ordering::AcqRel);
+        unsafe {
+            if active_hook != 0 {
+                UnhookWindowsHookEx(active_hook);
+            }
+            DestroyWindow(hwnd);
+            UnregisterClassW(class_name.as_ptr(), hinstance);
+        }
+        HELPER_HWND.store(0, Ordering::Relaxed);
+        return;
+    }
 
     let mut msg: MSG = unsafe { zeroed() };
     while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {

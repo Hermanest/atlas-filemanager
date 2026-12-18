@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows (installer build): **Open Atlas with Win+E** works again on newer Windows 11 builds that launch File Explorer for Win+E directly without going through the Explorer shell command Atlas overrides. The installer build now also runs the lightweight Win+E shortcut helper used by the Microsoft Store build, started at sign-in (and again by the installer after an update) from a shortcut in the per-user Startup folder that is removed when the setting is turned off or Atlas is uninstalled.
+
 ## [0.3.1] - 2026-12-16
 
 ### Added

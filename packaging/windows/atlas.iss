@@ -74,6 +74,8 @@ Root: HKCU; Subkey: "Software\Classes\Applications\atlas.exe\shell\open\command"
 
 [Run]
 Filename: "{app}\atlas-search-service.exe"; Parameters: "--install"; Flags: runhidden; Tasks: searchservice; StatusMsg: "Configuring Atlas Search Service..."
+; Restart the Win+E helper that setup closed; it exits at once unless this copy has Win+E on.
+Filename: "{app}\atlas.exe"; Parameters: "--atlas-win-e-helper"; Flags: runasoriginaluser nowait skipifdoesntexist
 Filename: "{app}\atlas.exe"; Description: "Launch Atlas"; Flags: nowait postinstall skipifsilent; Tasks: launch
 
 [UninstallRun]
