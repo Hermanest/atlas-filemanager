@@ -1689,7 +1689,7 @@ impl App {
                     .into();
                     item.depth = 0;
                     item.icon = Some(MenuIcon::Theme(if *set_default {
-                        AtlasIcon::Check
+                        AtlasIcon::Star
                     } else {
                         AtlasIcon::Eye
                     }));

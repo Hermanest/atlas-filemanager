@@ -15,6 +15,7 @@ Write user-facing release notes here. Release headings use
 ### Fixed
 
 - Windows: re-enabling `Win+E` integration after another application took over the shell command now backs up the current owner and switches cleanly to Atlas instead of failing permanently (#103).
+- Linux: **Always open with…** now queries `xdg-mime query filetype`, writes all specific MIME aliases (including `application/x-yaml` / `application/yaml` / `text/yaml`) to `mimeapps.list` and existing desktop-specific `$desktop-mimeapps.list` files without hijacking `text/plain`, and no longer renders every "Always open with…" item with a checkmark icon (#113).
 
 - Preview: fitted images in the inspector can no longer be accidentally dragged off-center and no longer show a grab cursor when already fitted (#107).
 - Columns view: **Paste** (Ctrl+V, the command palette and the background menu) now pastes into the folder shown in the breadcrumb, the deepest open column, instead of the first column (#122).
