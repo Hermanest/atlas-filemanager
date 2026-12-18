@@ -644,17 +644,12 @@ impl App {
                     Some(Action::Cut(paths))
                 }
             }
-            "files.paste" if !archive_focused && !recycle_focused => {
-                active_location.and_then(|location| {
-                    let dest = location.fs_dir().map(std::path::Path::to_path_buf);
-                    #[cfg(feature = "provider-host")]
-                    let dest = dest.or_else(|| {
-                        matches!(location, atlas_model::location::Location::Remote { .. })
-                            .then(std::path::PathBuf::new)
-                    });
-                    dest.map(|dest| Action::Paste { dest })
-                })
-            }
+            "files.paste" if !archive_focused && !recycle_focused => self
+                .effective_pane_location(focused)
+                .filter(|location| !location.is_archive())
+                .as_ref()
+                .and_then(crate::app::nav::paste_destination)
+                .map(|dest| Action::Paste { dest }),
             "files.open-terminal" => {
                 active_location
                     .and_then(|location| location.fs_dir())
