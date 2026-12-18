@@ -229,6 +229,7 @@ impl Render for App {
         let frame = crate::perf::next_frame();
         crate::perf::count("render.app");
         crate::icon_theme::set_icon_scale(window.scale_factor());
+        crate::note_window_placement(window);
         self.sync_focus_paint(cx);
         crate::perf::frame_summary(frame, || {
             let mut panes = 0;
