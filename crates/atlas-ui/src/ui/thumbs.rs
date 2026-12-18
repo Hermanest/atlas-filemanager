@@ -10,6 +10,8 @@
 
 use crate::app::App;
 use crate::ui::inspector::bgra_to_render_image;
+#[cfg(target_os = "windows")]
+use crate::ui::inspector::rgba_to_render_image;
 use atlas_model::app_state::BgResult;
 use gpui::ColorExt as _;
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage};
