@@ -2805,6 +2805,12 @@ impl App {
             .filter(|m| !m.background)
             .map(|m| m.paths.clone())
             .unwrap_or_default();
+        // Folder whose empty space was right-clicked (e.g. one Columns view column).
+        let background_dir = self
+            .ctx_menu
+            .as_ref()
+            .filter(|m| m.background)
+            .and_then(|m| m.paths.first().cloned());
         let menu_anchor = self.ctx_menu.as_ref().map(|m| m.anchor);
         self.close_ctx_menu(cx);
         match cmd {
@@ -2981,10 +2987,10 @@ impl App {
             AtlasCmd::Paste => {
                 let dest = match menu_paths.as_slice() {
                     [single] if self.ctx_path_is_dir(single) => Some(single.clone()),
-                    _ => self
-                        .state
-                        .active_tab_data()
-                        .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf())),
+                    _ => background_dir.or_else(|| {
+                        self.effective_pane_location(self.state.focused_tile)
+                            .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf))
+                    }),
                 };
                 if let Some(dest) = dest {
                     self.process_actions(vec![Action::Paste { dest }]);

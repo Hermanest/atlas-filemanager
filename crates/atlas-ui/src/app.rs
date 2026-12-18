@@ -2212,8 +2212,8 @@ impl App {
 
         if paths.is_empty() {
             let active_dir = self
-                .tab_data_for(tile)
-                .and_then(|t| t.location.fs_dir().map(std::path::Path::to_path_buf));
+                .effective_pane_location(tile)
+                .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf));
             self.open_background_ctx_menu(active_dir, anchor, window, cx);
         } else {
             self.open_ctx_menu(paths, anchor, window, cx);

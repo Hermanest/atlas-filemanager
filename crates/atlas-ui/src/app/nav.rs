@@ -3,6 +3,35 @@ use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::location::Location;
 use std::path::PathBuf;
 
+/// Location a tab is effectively showing. In Columns (Miller) view the tab's
+/// own `location` stays pinned to the root column while the user opens deeper
+/// columns, so the deepest open column wins.
+pub(crate) fn effective_tab_location<'a>(
+    tab: &'a atlas_model::pane::TabData,
+    tab_state: Option<&'a atlas_model::tab::TabState>,
+) -> &'a Location {
+    if tab.view_mode == atlas_model::settings::ViewMode::Miller {
+        if let Some(active) = tab_state.and_then(|ts| ts.miller.active_location()) {
+            return active;
+        }
+    }
+    &tab.location
+}
+
+/// Destination directory for a paste into `location`, or `None` when the
+/// location cannot receive files. Remote (provider) locations paste to the
+/// remote root path, represented by an empty path.
+pub(crate) fn paste_destination(location: &Location) -> Option<PathBuf> {
+    if let Some(dir) = location.fs_dir() {
+        return Some(dir.to_path_buf());
+    }
+    #[cfg(feature = "provider-host")]
+    if matches!(location, Location::Remote { .. }) {
+        return Some(PathBuf::new());
+    }
+    None
+}
+
 /// Controls how `navigate_to` manipulates the history stacks.
 pub(crate) enum NavKind {
     /// Push current location onto history, clear forward stack.
@@ -84,17 +113,7 @@ impl App {
     /// deepest open column rather than staying pinned to the root column.
     pub(crate) fn effective_pane_location(&self, tab_id: TileId) -> Option<Location> {
         let tab = self.tab_data_for(tab_id)?;
-        if tab.view_mode == atlas_model::settings::ViewMode::Miller {
-            if let Some(active) = self
-                .state
-                .tab_states
-                .get(&tab_id)
-                .and_then(|ts| ts.miller.active_location())
-            {
-                return Some(active.clone());
-            }
-        }
-        Some(tab.location.clone())
+        Some(effective_tab_location(tab, self.state.tab_states.get(&tab_id)).clone())
     }
 
     pub(crate) fn capture_miller_snapshot(
@@ -971,5 +990,73 @@ mod cloud_navigation_tests {
                 path: r"C:\Users\example".into()
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{effective_tab_location, paste_destination};
+    use atlas_model::location::Location;
+    use atlas_model::pane::TabData;
+    use atlas_model::settings::ViewMode;
+    use atlas_model::tab::{MillerColumn, TabState};
+    use std::path::PathBuf;
+
+    fn tab(view: ViewMode) -> TabData {
+        TabData::with_view(PathBuf::from("/root"), view, 192.0, true)
+    }
+
+    fn miller_state(columns: &[&str]) -> TabState {
+        let mut state = TabState::default();
+        state.miller.columns = columns
+            .iter()
+            .map(|dir| MillerColumn::new(Location::Directory(PathBuf::from(dir))))
+            .collect();
+        state.miller.focused = columns.len().saturating_sub(1);
+        state
+    }
+
+    #[test]
+    fn columns_view_pastes_into_deepest_open_column_not_root() {
+        let tab = tab(ViewMode::Miller);
+        let state = miller_state(&["/root", "/root/a", "/root/a/b"]);
+        let location = effective_tab_location(&tab, Some(&state));
+        assert_eq!(
+            paste_destination(location),
+            Some(PathBuf::from("/root/a/b"))
+        );
+    }
+
+    #[test]
+    fn columns_view_without_columns_falls_back_to_tab_location() {
+        let tab = tab(ViewMode::Miller);
+        let state = TabState::default();
+        assert_eq!(
+            paste_destination(effective_tab_location(&tab, Some(&state))),
+            Some(PathBuf::from("/root"))
+        );
+        assert_eq!(
+            paste_destination(effective_tab_location(&tab, None)),
+            Some(PathBuf::from("/root"))
+        );
+    }
+
+    #[test]
+    fn other_views_ignore_stale_miller_columns() {
+        let tab = tab(ViewMode::Details);
+        let state = miller_state(&["/root", "/root/a"]);
+        assert_eq!(
+            paste_destination(effective_tab_location(&tab, Some(&state))),
+            Some(PathBuf::from("/root"))
+        );
+    }
+
+    #[test]
+    fn archive_locations_have_no_paste_destination() {
+        let archive = Location::Archive {
+            archive: PathBuf::from("/root/a.zip"),
+            inner: PathBuf::new(),
+        };
+        assert_eq!(paste_destination(&archive), None);
     }
 }
