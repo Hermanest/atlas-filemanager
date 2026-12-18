@@ -5,10 +5,17 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Added
+
+- Remember main window position, size and maximized state across launches, and cascade new windows so existing title bars remain accessible (#117).
+- Reworked folder preview ring (`DirRing`) with smooth subpixel rendering, endless scrolling through folder media, and grab-and-throw inertia (#95).
+- Cloud (Google Drive): optional **Advanced (Custom OAuth Client)** fields for custom OAuth Client ID and Client Secret in the Add Cloud Drive dialog, plus an extended directory-listing timeout for large Google Drive folders (#121).
+
 ### Fixed
 
-- Columns view: **Paste** (Ctrl+V, the command palette and the background menu) now pastes into the folder shown in the breadcrumb, the deepest open column, instead of the first column.
-- Columns view: pressing a file or folder in an earlier column no longer closes the columns to its right, so it can be dragged into one of them; pressing an unselected item and dragging moves the file instead of drawing a selection box.
+- Preview: fitted images in the inspector can no longer be accidentally dragged off-center and no longer show a grab cursor when already fitted (#107).
+- Columns view: **Paste** (Ctrl+V, the command palette and the background menu) now pastes into the folder shown in the breadcrumb, the deepest open column, instead of the first column (#122).
+- Columns view: pressing a file or folder in an earlier column no longer closes the columns to its right, so it can be dragged into one of them; pressing an unselected item and dragging moves the file instead of drawing a selection box (#123).
 
 ## [0.3.1] - 2026-12-16
 

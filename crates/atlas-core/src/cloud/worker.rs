@@ -32,6 +32,8 @@ pub enum CloudCmd {
     AddRemote {
         remote: CloudRemote,
         secret: String,
+        oauth_client_id: Option<String>,
+        oauth_client_secret: Option<String>,
     },
     RemoveRemote(RemoteId),
     /// Pre-warm the rclone daemon so it is ready before the user clicks.
@@ -319,7 +321,15 @@ impl Worker {
             CloudCmd::InstallWinFsp { retry_id } => {
                 self.install_winfsp(retry_id).await;
             }
-            CloudCmd::AddRemote { remote, secret } => self.add_remote(remote, secret).await,
+            CloudCmd::AddRemote {
+                remote,
+                secret,
+                oauth_client_id,
+                oauth_client_secret,
+            } => {
+                self.add_remote(remote, secret, oauth_client_id, oauth_client_secret)
+                    .await
+            }
             CloudCmd::RemoveRemote(id) => self.remove_remote(id).await,
             CloudCmd::ListRemote {
                 tab,
@@ -560,7 +570,13 @@ impl Worker {
         self.emit_transfers();
     }
 
-    async fn add_remote(&mut self, remote: CloudRemote, secret: String) {
+    async fn add_remote(
+        &mut self,
+        remote: CloudRemote,
+        secret: String,
+        oauth_client_id: Option<String>,
+        oauth_client_secret: Option<String>,
+    ) {
         let remote_id = remote.id.clone();
         let Some(provider) = self
             .require_ready(|e| BgResult::RemoteConfigFailed {
@@ -575,19 +591,12 @@ impl Worker {
         // persist them (passwords are obscured by the backend, never stored by us).
         let id = remote.id.clone();
         let is_oauth = remote.kind.is_oauth();
-        let params = match &remote.kind {
-            RemoteKind::Sftp { host, port, user }
-            | RemoteKind::Ftp { host, port, user }
-            | RemoteKind::Smb { host, port, user } => json!({
-                "host": host, "port": port.to_string(), "user": user, "pass": secret,
-            }),
-            RemoteKind::WebDav { url, vendor, user } => json!({
-                "url": url, "vendor": vendor, "user": user, "pass": secret,
-            }),
-            // OAuth backends take no secret; rclone's built-in client id is used.
-            RemoteKind::GoogleDrive => json!({ "scope": "drive" }),
-            RemoteKind::OneDrive | RemoteKind::Dropbox => json!({}),
-        };
+        let params = build_remote_params(
+            &remote.kind,
+            &secret,
+            oauth_client_id.as_deref(),
+            oauth_client_secret.as_deref(),
+        );
         let backend = remote.kind.rclone_type().to_string();
         if !self.configuring.insert(id.clone()) {
             return;
@@ -1516,6 +1525,64 @@ fn remote_to_file_entry(e: RemoteEntry) -> FileEntry {
         archive_root: None,
         recycle_info: None,
     })
+}
+
+fn build_remote_params(
+    kind: &RemoteKind,
+    secret: &str,
+    oauth_client_id: Option<&str>,
+    oauth_client_secret: Option<&str>,
+) -> serde_json::Value {
+    match kind {
+        RemoteKind::Sftp { host, port, user }
+        | RemoteKind::Ftp { host, port, user }
+        | RemoteKind::Smb { host, port, user } => json!({
+            "host": host, "port": port.to_string(), "user": user, "pass": secret,
+        }),
+        RemoteKind::WebDav { url, vendor, user } => json!({
+            "url": url, "vendor": vendor, "user": user, "pass": secret,
+        }),
+        // OAuth backends use rclone's built-in client unless custom OAuth
+        // credentials are provided (e.g. Google Drive rate-limit workaround).
+        RemoteKind::GoogleDrive => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("scope".into(), json!("drive"));
+            if let Some(cid) = oauth_client_id.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("client_id".into(), json!(cid));
+            }
+            if let Some(csec) = oauth_client_secret.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("client_secret".into(), json!(csec));
+            }
+            serde_json::Value::Object(obj)
+        }
+        RemoteKind::OneDrive | RemoteKind::Dropbox => json!({}),
+    }
+}
+
+#[cfg(test)]
+mod param_tests {
+    use super::*;
+
+    #[test]
+    fn google_drive_params_include_optional_custom_oauth_credentials() {
+        let default_params = build_remote_params(&RemoteKind::GoogleDrive, "", None, None);
+        assert_eq!(default_params, json!({ "scope": "drive" }));
+
+        let custom_params = build_remote_params(
+            &RemoteKind::GoogleDrive,
+            "",
+            Some("  my-client-id.apps.googleusercontent.com  "),
+            Some("my-secret"),
+        );
+        assert_eq!(
+            custom_params,
+            json!({
+                "scope": "drive",
+                "client_id": "my-client-id.apps.googleusercontent.com",
+                "client_secret": "my-secret",
+            })
+        );
+    }
 }
 
 #[cfg(windows)]

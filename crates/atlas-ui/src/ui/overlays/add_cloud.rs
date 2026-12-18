@@ -26,6 +26,8 @@ pub(crate) struct CloudAddInputs {
     pub port: Entity<InputState>,
     pub user: Entity<InputState>,
     pub password: Entity<InputState>,
+    pub oauth_client_id: Entity<InputState>,
+    pub oauth_client_secret: Entity<InputState>,
     /// Service whose example values the placeholders currently show.
     placeholders_for: Option<AddRemoteKind>,
 }
@@ -70,6 +72,7 @@ impl App {
             let init_host = self.state.cloud.add_form.host.clone();
             let init_port = self.state.cloud.add_form.port.clone();
             let init_user = self.state.cloud.add_form.user.clone();
+            let init_client_id = self.state.cloud.add_form.oauth_client_id.clone();
             self.cloud_add_inputs = Some(CloudAddInputs {
                 name: crate::ui::text_input::single_line(
                     window,
@@ -93,6 +96,17 @@ impl App {
                 password: cx.new(|cx| {
                     InputState::new(window, cx)
                         .placeholder(rust_i18n::t!("cloud_field_password").to_string())
+                        .masked(true)
+                }),
+                oauth_client_id: crate::ui::text_input::single_line(
+                    window,
+                    cx,
+                    rust_i18n::t!("cloud_field_client_id").as_ref(),
+                    &init_client_id,
+                ),
+                oauth_client_secret: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(rust_i18n::t!("cloud_field_client_secret").to_string())
                         .masked(true)
                 }),
                 placeholders_for: None,
@@ -126,7 +140,14 @@ impl App {
         // Keep whichever field the user clicked: sync_overlay_focus runs every
         // frame, so always answering "name" would steal focus from the others.
         if let Some(inputs) = &self.cloud_add_inputs {
-            for input in [&inputs.host, &inputs.port, &inputs.user, &inputs.password] {
+            for input in [
+                &inputs.host,
+                &inputs.port,
+                &inputs.user,
+                &inputs.password,
+                &inputs.oauth_client_id,
+                &inputs.oauth_client_secret,
+            ] {
                 let handle = input.read(cx).focus_handle(cx);
                 if handle.is_focused(window) {
                     return handle;
@@ -154,6 +175,10 @@ impl App {
             self.state.cloud.add_form.port = inputs.port.read(cx).value().to_string();
             self.state.cloud.add_form.user = inputs.user.read(cx).value().to_string();
             self.state.cloud.add_form.password = inputs.password.read(cx).value().to_string();
+            self.state.cloud.add_form.oauth_client_id =
+                inputs.oauth_client_id.read(cx).value().to_string();
+            self.state.cloud.add_form.oauth_client_secret =
+                inputs.oauth_client_secret.read(cx).value().to_string();
         }
         #[cfg(windows)]
         if native_smb(self.state.cloud.add_form.kind) {
@@ -194,6 +219,9 @@ impl App {
         let port_input = inputs.port.clone();
         let user_input = inputs.user.clone();
         let pass_input = inputs.password.clone();
+        let oauth_client_id_input = inputs.oauth_client_id.clone();
+        let oauth_client_secret_input = inputs.oauth_client_secret.clone();
+        let show_oauth_advanced = self.state.cloud.add_form.show_oauth_advanced;
 
         let kind = self.state.cloud.add_form.kind;
         let is_oauth = kind.is_oauth();
@@ -303,14 +331,75 @@ impl App {
 
         // ── Form fields (hidden for OAuth) ─────────────────────────────────────
         let fields: Option<AnyElement> = if is_oauth {
-            Some(
+            let mut oauth_col = v_flex().gap_2().child(
                 div()
                     .text_xs()
                     .text_color(muted)
                     .px_1()
-                    .child(rust_i18n::t!("cloud_oauth_hint").to_string())
-                    .into_any_element(),
-            )
+                    .child(rust_i18n::t!("cloud_oauth_hint").to_string()),
+            );
+            if matches!(kind, AddRemoteKind::GoogleDrive) {
+                let toggle_view = view.clone();
+                let chevron = if show_oauth_advanced { "▾" } else { "▸" };
+                oauth_col = oauth_col.child(
+                    div()
+                        .id("cloud-oauth-advanced-toggle")
+                        .px_1()
+                        .py_0p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .cursor_pointer()
+                        .hover(|h| h.text_color(fg))
+                        .child(format!(
+                            "{chevron} {}",
+                            rust_i18n::t!("cloud_oauth_advanced")
+                        ))
+                        .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
+                            toggle_view.update(cx, |this, cx| {
+                                this.state.cloud.add_form.show_oauth_advanced =
+                                    !this.state.cloud.add_form.show_oauth_advanced;
+                                cx.notify();
+                            });
+                        }),
+                );
+                if show_oauth_advanced {
+                    oauth_col = oauth_col.child(
+                        v_flex()
+                            .gap_2()
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(rust_i18n::t!("cloud_oauth_custom_hint").to_string()),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div().text_xs().text_color(muted).child(
+                                            rust_i18n::t!("cloud_field_client_id").to_string(),
+                                        ),
+                                    )
+                                    .child(crate::ui::text_input::bordered(&oauth_client_id_input)),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(div().text_xs().text_color(muted).child(
+                                        rust_i18n::t!("cloud_field_client_secret").to_string(),
+                                    ))
+                                    .child(crate::ui::text_input::bordered(
+                                        &oauth_client_secret_input,
+                                    )),
+                            ),
+                    );
+                }
+            }
+            Some(oauth_col.into_any_element())
         } else {
             // Field row helper — label above bordered input
             let field = |label: String, input: &Entity<InputState>| {

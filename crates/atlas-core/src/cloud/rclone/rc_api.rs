@@ -42,9 +42,11 @@ impl RcClient {
             .post(format!("{}/{command}", self.base))
             .basic_auth(&self.user, Some(&self.pass))
             .json(&body)
-            .timeout(std::time::Duration::from_secs(
-                if command == "config/create" { 600 } else { 30 },
-            ))
+            .timeout(std::time::Duration::from_secs(match command {
+                "config/create" => 600,
+                "operations/list" => 120,
+                _ => 30,
+            }))
             .send()
             .await
             .with_context(|| format!("rc call {command} failed"))?;

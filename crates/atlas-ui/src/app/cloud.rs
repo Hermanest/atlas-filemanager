@@ -403,9 +403,19 @@ impl App {
         // replaces it on success or marks it Error on failure.
         self.state.cloud.last_error = None;
         self.state.cloud.remotes.push(remote.clone());
+        let oauth_client_id = {
+            let v = form.oauth_client_id.trim();
+            (!v.is_empty()).then(|| v.to_string())
+        };
+        let oauth_client_secret = {
+            let v = form.oauth_client_secret.trim();
+            (!v.is_empty()).then(|| v.to_string())
+        };
         let _ = self.cloud_tx.send(CloudCmd::AddRemote {
             remote,
             secret: form.password,
+            oauth_client_id,
+            oauth_client_secret,
         });
         self.state.cloud.show_add_dialog = false;
     }
