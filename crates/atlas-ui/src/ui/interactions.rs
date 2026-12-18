@@ -2104,6 +2104,7 @@ impl App {
     /// Cancel an in-flight rubber drag, restoring the pre-drag selection.
     pub(crate) fn cancel_rubber(&mut self) {
         self.pending_folder_click = None;
+        self.pending_miller_collapse = None;
         if let Some(r) = self.rubber.take() {
             match r.target {
                 RubberTarget::Pane(pane) => {
@@ -2612,6 +2613,11 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                         .is_some_and(|click| !ev.dragging() || click.moved(pos))
                     {
                         this.pending_folder_click = None;
+                    }
+                    // Released where the column view never saw it (outside the
+                    // window): drop the deferred click instead of replaying it later.
+                    if this.pending_miller_collapse.is_some() && !ev.dragging() {
+                        this.pending_miller_collapse = None;
                     }
                     if this.rubber.is_some() && !ev.dragging() {
                         this.rubber = None;

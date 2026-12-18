@@ -330,6 +330,7 @@ impl App {
 
         self.rubber = None;
         self.pending_folder_click = None;
+        self.pending_miller_collapse = None;
         self.typed_selection = None;
         self.state.clear_preview(tab_id);
         self.preview_textures.remove(&tab_id);
@@ -430,6 +431,7 @@ impl App {
         self.file_filter_projections.remove(&tab_id);
         self.rubber = None;
         self.pending_folder_click = None;
+        self.pending_miller_collapse = None;
         // A glide belongs to its current listing, never to the next folder.
         if let Some(handle) = self.scroll_handles.get(&tab_id) {
             let scroll = &handle.0.borrow().base_handle;

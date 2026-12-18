@@ -94,7 +94,9 @@ impl App {
         window.focus(&focus_handle, cx);
         let rubber_escape_listener = cx.listener(|this, ev: &gpui::KeystrokeEvent, window, cx| {
             if ev.keystroke.key == "escape"
-                && (this.rubber.is_some() || this.pending_folder_click.is_some())
+                && (this.rubber.is_some()
+                    || this.pending_folder_click.is_some()
+                    || this.pending_miller_collapse.is_some())
             {
                 let pane = this.rubber.as_ref().and_then(|r| match r.target {
                     RubberTarget::Pane(pane) | RubberTarget::MillerColumn(pane, _) => Some(pane),
@@ -908,6 +910,7 @@ impl App {
             // Phase C: rubber-band selection state.
             rubber: None,
             pending_folder_click: None,
+            pending_miller_collapse: None,
             recent_folder_navigation: None,
             row_rects: std::cell::RefCell::new(HashMap::new()),
             miller_row_rects: std::cell::RefCell::new(HashMap::new()),

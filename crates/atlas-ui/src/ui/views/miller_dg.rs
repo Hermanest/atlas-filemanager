@@ -1401,9 +1401,24 @@ impl Element for MillerDgElement {
             });
         });
         let resize_up = resizing.clone();
-        window.on_mouse_event::<gpui::MouseUpEvent>(move |ev, _phase, _window, cx| {
+        let click_up_view = app_entity.clone();
+        window.on_mouse_event::<gpui::MouseUpEvent>(move |ev, phase, _window, cx| {
             if ev.button == MouseButton::Left && resize_up.read(cx).is_some() {
                 resize_up.update(cx, |state, _| *state = None);
+            }
+            if ev.button == MouseButton::Left
+                && phase == DispatchPhase::Bubble
+                && click_up_view
+                    .read(cx)
+                    .pending_miller_collapse
+                    .is_some_and(|(pane, ..)| pane == pane_id)
+            {
+                click_up_view.update(cx, |this, cx| {
+                    if this.finish_miller_click() {
+                        this.notify_pane(pane_id, cx);
+                        cx.notify();
+                    }
+                });
             }
         });
 
@@ -1413,6 +1428,10 @@ impl Element for MillerDgElement {
             }
             if !down_hitbox.is_hovered(window) {
                 return;
+            }
+            // A new press supersedes any click still waiting for its release.
+            if down_view.read(cx).pending_miller_collapse.is_some() {
+                down_view.update(cx, |this, _| this.pending_miller_collapse = None);
             }
 
             let lx = f32::from(ev.position.x - origin.x);
@@ -1536,13 +1555,35 @@ impl Element for MillerDgElement {
                                     cx,
                                 );
                                 if !shift && !ctrl && !preserve_group {
-                                    this.process_actions(vec![Action::MillerSelect {
-                                        tile: pane_id,
-                                        column: ci,
-                                        idx,
-                                        shift: false,
-                                        ctrl: false,
-                                    }]);
+                                    let open_columns = this
+                                        .state
+                                        .tab_states
+                                        .get(&pane_id)
+                                        .map_or(0, |ts| ts.miller.columns.len());
+                                    if defers_column_collapse(open_columns, ci) {
+                                        // Navigating now would close the columns
+                                        // to the right before the user can drag
+                                        // the row into one of them. Select now,
+                                        // navigate on release (no drag started).
+                                        this.miller_select_keep_columns(pane_id, ci, idx);
+                                        this.pending_miller_collapse = Some((pane_id, ci, idx));
+                                    } else {
+                                        this.process_actions(vec![Action::MillerSelect {
+                                            tile: pane_id,
+                                            column: ci,
+                                            idx,
+                                            shift: false,
+                                            ctrl: false,
+                                        }]);
+                                    }
+                                    // The press began a marquee because the row
+                                    // was unselected. It is selected now, so moving
+                                    // drags the file instead of drawing a marquee.
+                                    if let Some(rubber) = this.rubber.as_mut().filter(|r| {
+                                        r.target == RubberTarget::MillerColumn(pane_id, ci)
+                                    }) {
+                                        rubber.selected_click = Some(idx);
+                                    }
                                 }
                                 this.notify_pane(pane_id, cx);
                                 cx.notify();
@@ -2009,6 +2050,12 @@ impl App {
     }
 }
 
+/// A plain press on a row left of the deepest open column would close the
+/// columns to its right. Defer that to the release so a drag can still reach them.
+const fn defers_column_collapse(open_columns: usize, column: usize) -> bool {
+    column + 1 < open_columns
+}
+
 /// Transparent drag source over every column. The press already selected the
 /// row (element mouse-down); the drag carries that column's selection.
 fn miller_drag_layer(view: &gpui::Entity<App>, pane_id: TabId, total_w: f32) -> AnyElement {
@@ -2064,6 +2111,9 @@ fn miller_drag_layer(view: &gpui::Entity<App>, pane_id: TabId, total_w: f32) -> 
                 return crate::ui::drag::empty_any_drag(cx);
             };
             drag_view.update(cx, |this, _| {
+                // The press deferred closing the columns to the right; a drag
+                // keeps them open so the selection can be dropped into one.
+                this.pending_miller_collapse = None;
                 this.activate_tab(pane_id);
                 if let Some(ts) = this.state.tab_states.get_mut(&pane_id) {
                     ts.miller.focused = column;
@@ -2078,6 +2128,18 @@ fn miller_drag_layer(view: &gpui::Entity<App>, pane_id: TabId, total_w: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_left_of_deepest_column_defers_closing_columns() {
+        // Columns a | b | c | d: a press in column a or c
+        // must not close the columns the user may drag into.
+        assert!(defers_column_collapse(4, 0));
+        assert!(defers_column_collapse(4, 2));
+        // Pressing in the deepest column closes nothing: navigate on press.
+        assert!(!defers_column_collapse(4, 3));
+        assert!(!defers_column_collapse(1, 0));
+        assert!(!defers_column_collapse(0, 0));
+    }
 
     #[test]
     fn test_miller_column_cut() {
