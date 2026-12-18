@@ -597,7 +597,7 @@ fn thumb_ready(path: PathBuf, thumb: Option<(Vec<u8>, usize, usize)>) -> BgResul
     for pixel in bgra.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    
+
     BgResult::GridThumbnailReady {
         path,
         bgra,

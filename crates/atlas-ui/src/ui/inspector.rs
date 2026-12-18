@@ -419,10 +419,10 @@ pub fn bgra_to_render_image(
     if width == 0 || height == 0 {
         return None;
     }
-    
+
     let image = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
     let frame = image::Frame::new(image);
-    
+
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
 

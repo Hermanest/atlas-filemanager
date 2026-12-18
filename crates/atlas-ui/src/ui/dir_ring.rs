@@ -10,12 +10,12 @@
 
 use atlas_model::clamp::ClampLenient;
 use gpui::prelude::*;
+use gpui::ColorExt as _;
 use gpui::{
     canvas, div, fill, hsla, point, px, size, Bounds, BoxShadow, ContentMask, Context, Corners,
     CursorStyle, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     RenderImage, Window,
 };
-use gpui::ColorExt as _;
 use gpui_component::ActiveTheme;
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
@@ -453,7 +453,7 @@ impl Render for DirRing {
                         let this = this.clone();
                         move |bounds, window, cx| {
                             let unit = f32::from(window.rem_size()) / crate::ui::BASE_PX;
-                            
+
                             this.update(cx, |ring: &mut DirRing, _| {
                                 ring.bounds = Some(bounds);
                                 ring.unit = unit;
@@ -573,7 +573,7 @@ impl Render for DirRing {
     }
 }
 
-/// A card's picture, or while it loads an image 
+/// A card's picture, or while it loads an image
 /// glyph in the middle, scaled with the card.
 fn paint_card(
     window: &mut Window,
@@ -642,11 +642,18 @@ mod tests {
 
         // Drag a little past halfway to the next card, hold still, then let go.
         ring.begin_drag(0., t);
-        ring.drag_to(0.6 * step * RADIUS_X / DRAG_GAIN, t + Duration::from_millis(16));
+        ring.drag_to(
+            0.6 * step * RADIUS_X / DRAG_GAIN,
+            t + Duration::from_millis(16),
+        );
         ring.end_drag(t + Duration::from_millis(500));
 
         while ring.advance(1. / 60.) {
-            assert!(ring.angle <= step + 1e-4, "overshot the card: {}", ring.angle);
+            assert!(
+                ring.angle <= step + 1e-4,
+                "overshot the card: {}",
+                ring.angle
+            );
         }
 
         assert_eq!(ring.angle, step);
@@ -681,13 +688,20 @@ mod tests {
         for _ in 0..120 {
             ring.advance(1. / 60.);
         }
-        assert!(ring.angle > ring.step_angle(), "barely turned: {}", ring.angle);
+        assert!(
+            ring.angle > ring.step_angle(),
+            "barely turned: {}",
+            ring.angle
+        );
 
         // Leaving settles it on a card
         ring.pointer = None;
         while ring.advance(1. / 60.) {}
         let cards = ring.angle / ring.step_angle();
-        assert!((cards - cards.round()).abs() < 1e-3, "between cards: {cards}");
+        assert!(
+            (cards - cards.round()).abs() < 1e-3,
+            "between cards: {cards}"
+        );
     }
 
     #[test]
@@ -712,7 +726,10 @@ mod tests {
         // Drag most of the way to the next card and let go with the pointer on
         // the right edge, which on its own would turn the ring the other way
         ring.begin_drag(0., t);
-        ring.drag_to(0.6 * step * RADIUS_X / DRAG_GAIN, t + Duration::from_millis(16));
+        ring.drag_to(
+            0.6 * step * RADIUS_X / DRAG_GAIN,
+            t + Duration::from_millis(16),
+        );
         ring.end_drag(t + Duration::from_millis(500));
         ring.pointer = Some(1.);
 
@@ -727,6 +744,9 @@ mod tests {
         }
 
         assert!(ring.drifting, "never started hover turning");
-        assert!(closest <= left * (1. - DRIFT_AFTER_THROW) + 1e-4, "started early: {closest}");
+        assert!(
+            closest <= left * (1. - DRIFT_AFTER_THROW) + 1e-4,
+            "started early: {closest}"
+        );
     }
 }
