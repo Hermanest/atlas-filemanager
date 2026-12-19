@@ -294,15 +294,18 @@ pub fn set_win_e_enabled(enabled: bool) -> io::Result<()> {
             return Err(err);
         }
     } else {
-        // Unregister and restore first, stop last: a helper that is still
-        // starting re-checks the registration once it is findable and exits.
-        let r0 = unregister_unpackaged_helper();
+        // Restore the shell commands first, then remove the record and the
+        // shortcut, and stop the helper last. An interrupted turn-off then
+        // never leaves Win+E owned with a record but no shortcut (which looks
+        // like a shortcut the user deleted and is never recovered), and a
+        // helper that is still starting sees the registration gone and exits.
         let r1 = set_enabled_at(TARGET, BACKUP, &exe, None, false);
         let r2 = set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, false);
+        let r0 = unregister_unpackaged_helper();
         let r3 = win_e_helper::stop_helper_process();
         // Whatever was restored must reach Explorer even if a step failed.
         notify_shell_assoc_changed();
-        return r0.and(r1).and(r2).and(r3);
+        return r1.and(r2).and(r0).and(r3);
     }
     notify_shell_assoc_changed();
     Ok(())
@@ -391,11 +394,21 @@ fn read_helper_shortcut(shortcut: &Path) -> HelperShortcut {
         }
     })();
     match read {
-        Ok((path, args)) if args.trim() == win_e_helper::HELPER_ARG && !path.is_empty() => {
+        Ok((path, args))
+            if args.trim() == win_e_helper::HELPER_ARG && launches_atlas(Path::new(&path)) =>
+        {
             HelperShortcut::Atlas(std::path::PathBuf::from(path))
         }
         _ => HelperShortcut::Foreign,
     }
+}
+
+/// A helper shortcut must start some copy of `atlas.exe`; one with the helper
+/// argument that starts another program is not Atlas's to change.
+fn launches_atlas(target: &Path) -> bool {
+    target
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("atlas.exe"))
 }
 
 /// Paths as Windows compares them (case-insensitive).
@@ -614,14 +627,15 @@ fn value_text(value: &Value) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
-/// Remove the unpackaged helper's Startup shortcut and record. Turning Win+E
-/// off is global (like restoring the CLSID values), so this removes the
-/// registration whichever copy of Atlas created it. Callers stop the running
-/// helper afterwards with `win_e_helper::stop_helper_process`.
+/// Remove the unpackaged helper's record, then its Startup shortcut. Turning
+/// Win+E off is global (like restoring the CLSID values), so this removes the
+/// registration whichever copy of Atlas created it. Callers restore the CLSID
+/// values before this and stop the running helper afterwards with
+/// `win_e_helper::stop_helper_process`.
 fn unregister_unpackaged_helper() -> io::Result<()> {
-    helper_shortcut_path()
+    record_helper_executable(None)
+        .and_then(|()| helper_shortcut_path())
         .and_then(|shortcut| remove_helper_shortcut(&shortcut))
-        .and_then(|()| record_helper_executable(None))
 }
 
 /// Keep an already-enabled unpackaged Win+E integration's helper registered
@@ -650,9 +664,20 @@ fn ensure_unpackaged_helper(executable: &Path, backup: &Key) -> io::Result<()> {
     ) {
         // A same-named file Atlas did not create is never replaced.
         (_, HelperShortcut::Foreign) => return Ok(()),
-        (None, _) => {
+        // Another copy's helper shortcut is not this copy's to take over.
+        (None, HelperShortcut::Atlas(target)) if !same_path(&target, executable) => {
+            return Ok(());
+        }
+        (None, existing) => {
             write_helper_shortcut(&shortcut, executable)?;
-            record_helper_executable(Some(&mine))?;
+            if let Err(error) = record_helper_executable(Some(&mine)) {
+                // Without its record the shortcut would look like one Atlas
+                // never created and come back after the user deletes it.
+                if existing == HelperShortcut::Missing {
+                    let _ = remove_helper_shortcut(&shortcut);
+                }
+                return Err(error);
+            }
         }
         (Some(recorded), _) if recorded != mine => return Ok(()),
         (Some(_), HelperShortcut::Atlas(target)) if same_path(&target, executable) => {}
@@ -739,13 +764,15 @@ pub fn try_run_helper() -> bool {
     }
     if args.iter().any(|arg| arg == RESTORE_WIN_E_ARG) {
         if !is_packaged() {
-            let _ = unregister_unpackaged_helper();
+            // Same order as turning Win+E off: shell commands, then record and
+            // shortcut, then the helper.
             if let Ok(exe) = std::env::current_exe() {
                 let _ = set_enabled_at(TARGET, BACKUP, &exe, None, false);
                 let _ = set_enabled_at(TARGET_OPEN, BACKUP_OPEN, &exe, None, false);
                 let _ = set_enabled_at(FOLDER_TARGET, FOLDER_BACKUP, &exe, Some("\"%1\""), false);
                 notify_shell_assoc_changed();
             }
+            let _ = unregister_unpackaged_helper();
             // Stop the helper last (a starting helper sees the registration is
             // gone and exits) and wait for it so the uninstaller can delete atlas.exe.
             let _ = win_e_helper::stop_helper_process();
@@ -933,9 +960,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let shortcut = dir.join(HELPER_SHORTCUT);
-        let exe = std::env::current_exe().unwrap();
+        let exe = dir.join("Atlas.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let other = dir.join("other.exe");
+        std::fs::write(&other, b"").unwrap();
 
         assert_eq!(read_helper_shortcut(&shortcut), HelperShortcut::Missing);
+        // The helper argument alone does not make a shortcut Atlas's.
+        write_helper_shortcut(&shortcut, &other).unwrap();
+        assert_eq!(read_helper_shortcut(&shortcut), HelperShortcut::Foreign);
+        remove_helper_shortcut(&shortcut).unwrap();
+        assert!(shortcut.exists());
+        std::fs::remove_file(&shortcut).unwrap();
+
         write_helper_shortcut(&shortcut, &exe).unwrap();
         match read_helper_shortcut(&shortcut) {
             HelperShortcut::Atlas(target) => assert!(same_path(&target, &exe)),

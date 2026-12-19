@@ -259,8 +259,21 @@ pub(super) fn wait_for_helper_state(want_running: bool, timeout: Duration) -> bo
     }
 }
 
-/// Close this flavor's helper and wait until its process has exited.
+/// Whether a helper process of this flavor is alive. The helper holds its
+/// mutex from before its keyboard hook is installed until it exits, so this
+/// also sees a helper that is still starting and has no findable window yet.
+fn helper_mutex_exists() -> bool {
+    use windows_sys::Win32::{Storage::FileSystem::SYNCHRONIZE, System::Threading::OpenMutexW};
+    let name = wide(mutex_name());
+    let mutex = OwnedHandle(unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) });
+    mutex.0 != 0
+}
+
+/// Close this flavor's helper and wait until its process has exited, within
+/// one overall deadline.
 pub(super) fn stop_helper_process() -> io::Result<()> {
+    let deadline = Instant::now() + HELPER_SYNC_TIMEOUT * 2;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
     let hwnd = find_helper_window();
     if hwnd != 0 {
         // Open the helper process before closing its window so callers such as
@@ -283,24 +296,42 @@ pub(super) fn stop_helper_process() -> io::Result<()> {
             let gone = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } == 0
                 || (process.0 != 0
                     && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0);
-            return if gone { Ok(()) } else { Err(error) };
-        }
-        let window_closed = wait_for_helper_state(false, HELPER_SYNC_TIMEOUT);
-        let exited = if process.0 == 0 {
-            window_closed
+            if !gone {
+                return Err(error);
+            }
         } else {
-            let wait =
-                unsafe { WaitForSingleObject(process.0, HELPER_SYNC_TIMEOUT.as_millis() as u32) };
-            wait == WAIT_OBJECT_0
-        };
-        if !exited {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Atlas Win+E shortcut helper did not exit in time",
-            ));
+            let window_closed = wait_for_helper_state(false, remaining());
+            let exited = if process.0 == 0 {
+                window_closed
+            } else {
+                let wait =
+                    unsafe { WaitForSingleObject(process.0, remaining().as_millis() as u32) };
+                wait == WAIT_OBJECT_0
+            };
+            if !exited {
+                return Err(helper_exit_timeout());
+            }
+        }
+    }
+    // An unpackaged helper that was still starting had no window to close. It
+    // exits on its own at its post-hook recheck once the registration is gone
+    // (callers stop the helper last), so wait for its process too.
+    if !super::is_packaged() {
+        while helper_mutex_exists() {
+            if remaining().is_zero() {
+                return Err(helper_exit_timeout());
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     Ok(())
+}
+
+fn helper_exit_timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Atlas Win+E shortcut helper did not exit in time",
+    )
 }
 
 /// Read packaged Win+E status from the MSIX `StartupTask` and keep the
