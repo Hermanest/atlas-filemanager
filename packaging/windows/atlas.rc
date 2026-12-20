@@ -1,0 +1,5 @@
+// Win32 resources linked into atlas.exe by scripts/atlas-build.rs.
+// gpui loads icon resource 1 for its window class, which Windows shows in
+// Alt+Tab, the taskbar and the title bar. Without it they fall back to the
+// generic application icon.
+1 ICON "packaging/icons/atlas.ico"

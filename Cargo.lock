@@ -569,6 +569,7 @@ dependencies = [
  "atlas-ui",
  "atlas-win-space",
  "dhat",
+ "embed-resource",
  "tokio",
  "tracing",
  "tracing-subscriber",
