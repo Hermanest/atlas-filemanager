@@ -5,6 +5,11 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Dragging a Dropzone file that was not selected yet drags it instead of drawing a selection box.
+  Dragging from empty space in the Dropzone still draws the box.
+
 ## [0.3.1] - 2026-12-16
 
 ### Added

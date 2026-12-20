@@ -662,6 +662,8 @@ impl App {
             && click_count == 1
             && match (target, entry_idx) {
                 (RubberTarget::Pane(pane), Some(_)) => !self.details_press_outside_name(pane, pos),
+                // Dropzone tiles are whole-item targets; only empty space draws a marquee.
+                (RubberTarget::Dropzone, Some(_)) => true,
                 _ => false,
             };
         let selected_click = selected_click || item_drag;
