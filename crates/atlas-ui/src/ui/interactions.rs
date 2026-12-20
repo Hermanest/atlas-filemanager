@@ -1182,9 +1182,14 @@ impl App {
         let Some(state) = self.state.tab_states.get(&pane) else {
             return hits;
         };
+        // The column bounds (and so the marquee's content coords) start at the
+        // top of the column header; rows start below it. Without this offset
+        // every row was hit-tested one header-height too high.
+        let header_h =
+            crate::ui::views::miller_dg::MILLER_HEADER_H * self.state.settings.global_zoom;
         let visible = state.miller_visible_indices(column);
         hits.extend(
-            visible[selection_geometry::row_span(rt, rb, row_h, visible.len())]
+            visible[selection_geometry::body_row_span(rt, rb, header_h, row_h, visible.len())]
                 .iter()
                 .copied(),
         );
