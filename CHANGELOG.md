@@ -5,6 +5,10 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching away from an Atlas Windows theme no longer leaves some folders (open tabs, bookmarks, Dropzone items) with the yellow Windows folder icon while the rest use the new theme's folder icon.
+
 ## [0.3.1] - 2026-12-16
 
 ### Added
