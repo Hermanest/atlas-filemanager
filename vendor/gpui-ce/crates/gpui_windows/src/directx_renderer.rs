@@ -106,6 +106,54 @@ struct PendingSwapOut {
     devices: DirectXRendererDevices,
 }
 
+/// Upper bound on how long the UI thread polls the fast-boot WARP device for
+/// completion before swapping to the hardware swap chain.
+const WARP_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Polls an event query until every command submitted to `devices` so far,
+/// including queued presents, has finished, or `timeout` elapses.
+/// `GetData` never blocks, so this cannot hang the calling thread.
+unsafe fn wait_for_device_idle(
+    devices: &DirectXRendererDevices,
+    timeout: std::time::Duration,
+) -> bool {
+    let desc = D3D11_QUERY_DESC {
+        Query: D3D11_QUERY_EVENT,
+        MiscFlags: 0,
+    };
+    let mut query = None;
+    let created = unsafe { devices.device.CreateQuery(&desc, Some(&mut query)) };
+    let Some(query) = created.log_err().and(query) else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    unsafe {
+        devices.device_context.End(&query);
+        devices.device_context.Flush();
+    }
+    loop {
+        let mut done = windows::core::BOOL(0);
+        let polled = unsafe {
+            devices.device_context.GetData(
+                &query,
+                Some((&raw mut done).cast()),
+                std::mem::size_of_val(&done) as u32,
+                0,
+            )
+        };
+        if polled.is_err() {
+            return false;
+        }
+        if done.as_bool() {
+            return true;
+        }
+        if started.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// Direct3D objects
 #[derive(Clone)]
 pub(crate) struct DirectXRendererDevices {
@@ -469,6 +517,13 @@ impl DirectXRenderer {
                     devices.device_context.Flush();
                 }
             }
+            // Drain WARP while its swap chain is still the DirectComposition
+            // content. WARP presents asynchronously; once the visual stops
+            // showing that swap chain, its last queued present can stay pending
+            // forever, and releasing the WARP swap chain then blocks in
+            // `FlushAllRenderingTasks`. That froze the UI thread ("Not
+            // Responding") on a fraction of cold launches.
+            let warp_idle = unsafe { wait_for_device_idle(&old.devices, WARP_DRAIN_TIMEOUT) };
             if let (Some(composition), Some(resources)) =
                 (&self.direct_composition, &self.resources)
             {
@@ -476,13 +531,23 @@ impl DirectXRenderer {
                     .set_swap_chain(&resources.swap_chain)
                     .context("Swapping DirectComposition visual to hardware swap chain")?;
             }
-            unsafe {
-                old.devices.device_context.OMSetRenderTargets(None, None);
-                old.devices.device_context.ClearState();
-                old.devices.device_context.Flush();
+            if warp_idle {
+                unsafe {
+                    old.devices.device_context.OMSetRenderTargets(None, None);
+                    old.devices.device_context.ClearState();
+                    old.devices.device_context.Flush();
+                }
+                drop(old.resources);
+                drop(old.devices);
+            } else {
+                // Releasing a WARP device with work still queued can block the
+                // UI thread indefinitely. Keep the few MiB it owns alive instead.
+                log::warn!(
+                    "WARP did not go idle within {WARP_DRAIN_TIMEOUT:?}; \
+                     leaking the fast-boot WARP device instead of blocking the UI thread"
+                );
+                std::mem::forget(old);
             }
-            drop(old.resources);
-            drop(old.devices);
         }
         Ok(())
     }
