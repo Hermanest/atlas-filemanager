@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store (empfohlen):** [Atlas im Microsoft Store](https://apps.microsoft.com/detail/9MX95D1GDMR3) — kostenlos, mit automatischen Updates und optionaler <kbd>Win+E</kbd>-Integration, die den Explorer bei Deinstallation sauber wiederherstellt.
+- **Direktdownload:** Windows-Installer und portables ZIP auf [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest). Die portable Version speichert ihre Einstellungen in einem `data`-Ordner neben `atlas.exe`.
 
 ### Linux (`x86_64`)
 

@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store（推奨）:** [Microsoft Store で Atlas を入手](https://apps.microsoft.com/detail/9MX95D1GDMR3) — 無料・自動更新。オプトインの <kbd>Win+E</kbd> 統合はアンインストール時にエクスプローラーへきれいに復元されます。
+- **直接ダウンロード:** Windows インストーラーおよびポータブル ZIP は [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest) から入手できます。ポータブル版は設定を `atlas.exe` と同じ場所の `data` フォルダに保存します。
 
 ### Linux (`x86_64`)
 

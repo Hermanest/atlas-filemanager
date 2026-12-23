@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store (рекомендуется):** [Установить Atlas из Microsoft Store](https://apps.microsoft.com/detail/9MX95D1GDMR3) — бесплатно, с автообновлениями и опциональной интеграцией <kbd>Win+E</kbd>, аккуратно возвращающей Проводник при удалении.
+- **Прямая загрузка:** установщик Windows и портативный ZIP доступны в [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest). Портативная сборка хранит настройки в папке `data` рядом с `atlas.exe`.
 
 ### Linux (`x86_64`)
 

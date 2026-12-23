@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store（推薦）：** [於 Microsoft Store 取得 Atlas](https://apps.microsoft.com/detail/9MX95D1GDMR3) — 免費自動更新，支援選用 <kbd>Win+E</kbd> 整合，解除安裝時自動完整還原檔案總管。
+- **直接下載：** Windows 安裝程式與可攜版 ZIP 可於 [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest) 下載。可攜版會將設定保存在 `atlas.exe` 同層目錄的 `data` 資料夾中。
 
 ### Linux (`x86_64`)
 

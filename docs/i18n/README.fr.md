@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store (recommandé) :** [Obtenir Atlas sur le Microsoft Store](https://apps.microsoft.com/detail/9MX95D1GDMR3) — gratuit, mises à jour automatiques et intégration <kbd>Win+E</kbd> optionnelle qui restaure proprement l’Explorateur à la désinstallation.
+- **Téléchargement direct :** installateur Windows et archive ZIP portable sur [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest). La version portable stocke ses paramètres dans un dossier `data` à côté d’`atlas.exe`.
 
 ### Linux (`x86_64`)
 

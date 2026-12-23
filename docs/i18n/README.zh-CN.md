@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store（推荐）：** [在 Microsoft Store 获取 Atlas](https://apps.microsoft.com/detail/9MX95D1GDMR3) — 免费自动更新，支持可选 <kbd>Win+E</kbd> 接管，卸载时自动干净恢复系统资源管理器。
+- **直接下载：** Windows 安装程序与便携版 ZIP 可在 [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest) 获取。便携版将配置保存在 `atlas.exe` 同级目录的 `data` 文件夹中。
 
 ### Linux (`x86_64`)
 

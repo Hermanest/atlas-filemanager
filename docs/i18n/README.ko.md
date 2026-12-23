@@ -154,6 +154,7 @@
 ### Windows 10 / 11
 
 - **Microsoft Store (권장):** [Microsoft Store에서 Atlas 받기](https://apps.microsoft.com/detail/9MX95D1GDMR3) — 무료·자동 업데이트. 선택적 <kbd>Win+E</kbd> 통합은 제거 시 파일 탐색기를 깔끔하게 복원합니다.
+- **직접 다운로드:** Windows 설치 프로그램과 포터블 ZIP은 [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest)에서 받을 수 있습니다. 포터블 버전은 `atlas.exe` 옆의 `data` 폴더에 설정을 저장합니다.
 
 ### Linux (`x86_64`)
 
