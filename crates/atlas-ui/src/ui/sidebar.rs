@@ -1881,7 +1881,11 @@ fn sidebar_drop_zone(
         let (thumb_tex, icon_tex) = {
             let app_ref = app.read(cx);
             (
-                app_ref.grid_thumbnail(&item.path),
+                // A folder's cached image is Windows-theme Shell art: other themes
+                // draw their own folder icon instead.
+                (windows_theme || kind != FileKind::Dir)
+                    .then(|| app_ref.grid_thumbnail(&item.path))
+                    .flatten(),
                 app_ref.icon_tex_for_entry(&kind, extension.as_deref()),
             )
         };

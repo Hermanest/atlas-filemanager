@@ -160,10 +160,20 @@ impl App {
             if let Some(tex) = tex {
                 return FileIcon::IconTexture(IconTexture::Multi(tex));
             }
-        } else if let Some(tex) = self.grid_thumbnail(path) {
+        } else if let Some(tex) = self.entry_thumbnail(path, kind) {
             return FileIcon::PreviewTexture(tex);
         }
         self.file_icon_fallback(kind, extension)
+    }
+
+    /// Cached thumbnail for `path`. A folder's cached image is the Shell art that
+    /// Windows themes fetch (sidebar, tabs, Dropzone); it outlives a theme switch,
+    /// so other themes ignore it and draw their own folder icon.
+    fn entry_thumbnail(&self, path: &Path, kind: &FileKind) -> Option<Arc<RenderImage>> {
+        if matches!(kind, FileKind::Dir) && !self.native_file_icons() {
+            return None;
+        }
+        self.grid_thumbnail(path)
     }
 
     fn file_icon_fallback(&self, kind: &FileKind, extension: Option<&str>) -> FileIcon {
@@ -186,7 +196,7 @@ impl App {
                 }
             }
         }
-        if let Some(tex) = self.grid_thumbnail(path) {
+        if let Some(tex) = self.entry_thumbnail(path, kind) {
             return FileIcon::PreviewTexture(tex);
         }
         #[cfg(target_os = "windows")]

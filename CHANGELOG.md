@@ -20,6 +20,7 @@ Write user-facing release notes here. Release headings use
 - Columns view: **Paste** (Ctrl+V, the command palette and the background menu) now pastes into the folder shown in the breadcrumb, the deepest open column, instead of the first column (#122).
 - Columns view: pressing a file or folder in an earlier column no longer closes the columns to its right, so it can be dragged into one of them; pressing an unselected item and dragging moves the file instead of drawing a selection box (#123).
 - Dropzone: dragging an unselected file drags it right away instead of drawing a selection box; dragging from empty Dropzone space still draws the box (#128).
+- Icons: switching away from an Atlas Windows theme no longer leaves some folders (open tabs, bookmarks, Dropzone items) with the yellow Windows folder icon while the rest use the new theme's folder icon (#129).
 
 ## [0.3.1] - 2026-12-16
 
