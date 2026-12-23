@@ -411,9 +411,21 @@ fn launches_atlas(target: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("atlas.exe"))
 }
 
-/// Paths as Windows compares them (case-insensitive).
+/// Paths as Windows compares them (case-insensitive, resolving 8.3 short names
+/// such as `RUNNER~1` vs `runneradmin` when the files exist on disk).
 fn same_path(a: &Path, b: &Path) -> bool {
-    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    if a.as_os_str().to_string_lossy().to_lowercase()
+        == b.as_os_str().to_string_lossy().to_lowercase()
+    {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => {
+            ca.as_os_str().to_string_lossy().to_lowercase()
+                == cb.as_os_str().to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
 }
 
 fn foreign_shortcut_error() -> io::Error {
