@@ -109,8 +109,9 @@ pub enum BgResult {
         width: usize,
         height: usize,
     },
-    /// A downscaled grid thumbnail finished decoding off-thread. `rgba` empty == the
-    /// decode failed (cached as a permanent miss so it isn't re-requested).
+    /// A downscaled grid thumbnail finished decoding off-thread, in GPUI's BGRA order.
+    /// `bgra` empty == decode failed (cached as a permanent miss so it isn't
+    /// re-requested).
     /// Windows Shell file-type icon rendered at several tiers (32/64/128/256 px,
     /// each `(rgba, w, h)`). Empty == the Shell had nothing for this key.
     ShellIconReady {
@@ -119,7 +120,7 @@ pub enum BgResult {
     },
     GridThumbnailReady {
         path: PathBuf,
-        rgba: Vec<u8>,
+        bgra: Vec<u8>,
         width: usize,
         height: usize,
     },

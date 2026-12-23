@@ -1588,9 +1588,28 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                 },
             },
         );
+        list.insert(
+            3,
+            SettingDef {
+                id: "system-tray",
+                category: Category::General,
+                icon: AtlasIcon::AppWindow,
+                title: "settings_system_tray",
+                desc: Some("sp_system_tray_desc"),
+                keywords: "tray taskbar notification area background hide icon bandeja barra tareas ocultar segundo plano",
+                control: Control::Toggle {
+                    get: |app| app.state.settings.run_in_system_tray,
+                    set: |app, on| {
+                        app.state.settings.run_in_system_tray = on;
+                        atlas_win_space::tray::set_enabled(on);
+                    },
+                    default: Some(|d| d.run_in_system_tray),
+                },
+            },
+        );
         if !atlas_win_space::integration::is_packaged() {
             list.insert(
-                3,
+                4,
                 SettingDef {
                     id: "default-folder-handler",
                     category: Category::General,

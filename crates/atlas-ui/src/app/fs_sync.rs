@@ -534,6 +534,36 @@ impl App {
         self.dirty_panes.insert(tile);
     }
 
+    /// Select one row in a Columns view column without navigating: the columns
+    /// to its right stay open. A later `miller_select` performs the navigation.
+    pub(crate) fn miller_select_keep_columns(&mut self, tile: TileId, column: usize, idx: usize) {
+        self.activate_tab(tile);
+        let Some(ts) = self.state.tab_states.get_mut(&tile) else {
+            return;
+        };
+        let Some(col) = ts.miller.columns.get_mut(column) else {
+            return;
+        };
+        col.refresh_visibility(&ts.filter, ts.show_files, ts.show_folders);
+        let visible = col.visible_indices(&ts.filter, ts.show_files, ts.show_folders);
+        if !visible.contains(&idx) {
+            return;
+        }
+        ts.miller.focused = column;
+        col.selection.select(idx, &visible, false, false);
+        self.dirty_panes.insert(tile);
+    }
+
+    /// Navigation deferred by a Columns view press (see `pending_miller_collapse`):
+    /// the button was released without starting a drag, so finish the click.
+    pub(crate) fn finish_miller_click(&mut self) -> bool {
+        let Some((tile, column, idx)) = self.pending_miller_collapse.take() else {
+            return false;
+        };
+        self.miller_select(tile, column, idx, false, false);
+        true
+    }
+
     /// When the pane is in Miller view, the live selection is the focused
     /// column's — not `ts.selection` (which tracks the hidden flat listing).
     /// Returns `None` for non-Miller panes so callers fall through to the flat path.

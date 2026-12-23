@@ -2671,7 +2671,10 @@ impl App {
                     Action::Cut(selected_paths.clone()),
                 ));
             }
-            if let Some(dir) = &focused_dir {
+            let paste_dir = self
+                .effective_pane_location(focused)
+                .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf));
+            if let Some(dir) = &paste_dir {
                 files.push(CommandDef::new(
                     "files.paste",
                     rust_i18n::t!("root_paste"),

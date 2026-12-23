@@ -210,6 +210,25 @@ pub fn save_settings(settings: &Settings) {
     write_json("settings.json", settings);
 }
 
+/// Main-window placement at last close, in logical pixels. `width`/`height`
+/// are the restore size, so a maximized window still un-maximizes sensibly.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+pub fn load_window_state() -> Option<WindowState> {
+    read_opt("window.json")
+}
+
+pub fn save_window_state(state: &WindowState) {
+    write_json("window.json", state);
+}
+
 pub fn load_session() -> Option<atlas_model::layout_tree::Tree<TabData>> {
     let mut tree = read_opt("session.json")?;
     normalize_session_wsl_paths(&mut tree);

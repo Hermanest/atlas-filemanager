@@ -42,8 +42,18 @@ impl ImageGeometry {
         let (iw, ih) = (sw * scale, sh * scale);
         // Zoomed in: the image may slide until its edge meets the viewport.
         // Zoomed out: it may be repositioned anywhere inside the viewport.
-        let limit_x = ((iw - vw) * 0.5).abs();
-        let limit_y = ((ih - vh) * 0.5).abs();
+        // Fit: an axis that fits stays centred, so the fitted image can't drift.
+        let fitted = (view.zoom - 1.0).abs() < 0.001;
+        let limit = |image: f32, viewport: f32| {
+            let slack = (image - viewport) * 0.5;
+            if fitted {
+                slack.max(0.0)
+            } else {
+                slack.abs()
+            }
+        };
+        let limit_x = limit(iw, vw);
+        let limit_y = limit(ih, vh);
         let pan_x = view.pan_x.clamp_lenient(-limit_x, limit_x);
         let pan_y = view.pan_y.clamp_lenient(-limit_y, limit_y);
         let image = Bounds {
@@ -179,11 +189,15 @@ pub(crate) fn image_canvas(
                     .minimap
                     .is_some_and(|m| m.frame.contains(&window.mouse_position()))
                 {
-                    CursorStyle::PointingHand
+                    Some(CursorStyle::PointingHand)
+                } else if geometry.minimap.is_some() || (view.zoom - 1.0).abs() >= 0.001 {
+                    Some(CursorStyle::OpenHand)
                 } else {
-                    CursorStyle::OpenHand
+                    None
                 };
-                window.set_cursor_style(cursor, &hitbox);
+                if let Some(cursor) = cursor {
+                    window.set_cursor_style(cursor, &hitbox);
+                }
             }
             let scroll_app = app.clone();
             let scroll_hitbox = hitbox.clone();
@@ -387,13 +401,27 @@ mod tests {
             ..Default::default()
         };
         let geometry = ImageGeometry::new(viewport(), (2048, 2048), view);
-        // A fitted image can still be repositioned, but never leaves the viewport.
-        assert!(geometry.pan_x > 0.0 && geometry.pan_y < 0.0);
+        // A fitted image cannot be dragged: it stays centred in the viewport.
+        assert_eq!((geometry.pan_x, geometry.pan_y), (0.0, 0.0));
         assert!(geometry.image.left() >= viewport().left());
         assert!(geometry.image.right() <= viewport().right());
         assert!(geometry.image.top() >= viewport().top());
         assert!(geometry.image.bottom() <= viewport().bottom());
         assert!(geometry.minimap.is_none());
+    }
+
+    #[test]
+    fn zoomed_out_image_can_still_be_repositioned() {
+        let view = PreviewView {
+            zoom: 0.5,
+            pan_x: 900.0,
+            pan_y: -500.0,
+            ..Default::default()
+        };
+        let geometry = ImageGeometry::new(viewport(), (2048, 2048), view);
+        assert!(geometry.pan_x > 0.0 && geometry.pan_y < 0.0);
+        assert!(geometry.image.left() >= viewport().left());
+        assert!(geometry.image.right() <= viewport().right());
     }
 
     #[test]

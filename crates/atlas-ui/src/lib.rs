@@ -321,6 +321,14 @@ pub fn run_with_options(
     );
 
     let mut application = gpui_platform::application().with_assets(crate::assets::AtlasAssets);
+    #[cfg(windows)]
+    {
+        // Always use Explicit quit mode on Windows so toggling "Run in system tray"
+        // takes effect immediately without restarting. When neither warm_resident
+        // nor run_in_system_tray is active, closing the last window calls cx.quit().
+        application = application.with_quit_mode(gpui::QuitMode::Explicit);
+    }
+    #[cfg(not(windows))]
     if warm_resident {
         application = application.with_quit_mode(gpui::QuitMode::Explicit);
     }
@@ -413,7 +421,10 @@ pub fn run_with_options(
         cx.on_action(|_: &Quit, cx: &mut GpuiApp| {
             // Keep copied files available to other apps after Atlas exits.
             #[cfg(windows)]
-            crate::dnd::windows::ole_clipboard::flush();
+            {
+                crate::dnd::windows::ole_clipboard::flush();
+                atlas_win_space::tray::shutdown();
+            }
             cx.quit();
         });
 
@@ -422,6 +433,11 @@ pub fn run_with_options(
         #[cfg(not(feature = "ui-lab"))]
         let hidden_preview_lab = false;
         let preloaded = startup_io.ok().and_then(|t| t.join().ok());
+        #[cfg(windows)]
+        let initial_tray_enabled = !hidden_preview_lab
+            && preloaded
+                .as_ref()
+                .is_some_and(|p| p.settings.run_in_system_tray);
         if !start_in_background {
             open_atlas_window(
                 cx,
@@ -455,7 +471,7 @@ pub fn run_with_options(
                 let _ = ipc_tx.send(paths);
             });
             let ipc_handle = handle.clone();
-            let ipc_liquid_glass = shared_liquid_glass;
+            let ipc_liquid_glass = shared_liquid_glass.clone();
             cx.spawn(async move |cx| {
                 while let Ok(paths) = ipc_rx.recv_async().await {
                     let opened_at = Instant::now();
@@ -474,6 +490,102 @@ pub fn run_with_options(
                             warm_resident,
                         );
                         cx.activate(true);
+                    });
+                }
+            })
+            .detach();
+
+            // System tray icon controller (opt-in via Settings → General → Run in system tray).
+            let (tray_tx, tray_rx) = flume::unbounded::<atlas_win_space::tray::TrayCommand>();
+            atlas_win_space::tray::init(
+                atlas_win_space::tray::TrayLabels {
+                    open: rust_i18n::t!("tray_open").into_owned(),
+                    new_window: rust_i18n::t!("tray_new_window").into_owned(),
+                    settings: rust_i18n::t!("tray_settings").into_owned(),
+                    quit: rust_i18n::t!("tray_quit").into_owned(),
+                },
+                move |cmd| {
+                    let _ = tray_tx.send(cmd);
+                },
+            );
+            if initial_tray_enabled {
+                atlas_win_space::tray::set_enabled(true);
+            }
+            let tray_handle = handle.clone();
+            let tray_liquid_glass = shared_liquid_glass;
+            cx.spawn(async move |cx| {
+                use atlas_win_space::tray::TrayCommand;
+                while let Ok(cmd) = tray_rx.recv_async().await {
+                    let rt_handle = tray_handle.clone();
+                    let lg = tray_liquid_glass.clone();
+                    let _ = cx.update(move |cx| match cmd {
+                        TrayCommand::Open => {
+                            if let Some(win) = cx.windows().into_iter().next() {
+                                let _ = win.update(cx, |_, window, _| {
+                                    window.activate();
+                                });
+                                cx.activate(true);
+                            } else {
+                                let preloaded = load_warm_preloaded(true, lg.clone());
+                                open_atlas_window(
+                                    cx,
+                                    rt_handle,
+                                    Some(preloaded),
+                                    lg,
+                                    Instant::now(),
+                                    Vec::new(),
+                                    false,
+                                    warm_resident,
+                                );
+                                cx.activate(true);
+                            }
+                        }
+                        TrayCommand::NewWindow => {
+                            let preloaded = load_warm_preloaded(true, lg.clone());
+                            open_atlas_window(
+                                cx,
+                                rt_handle,
+                                Some(preloaded),
+                                lg,
+                                Instant::now(),
+                                Vec::new(),
+                                false,
+                                warm_resident,
+                            );
+                            cx.activate(true);
+                        }
+                        TrayCommand::OpenSettings => {
+                            if let Some(win) = cx.windows().into_iter().next() {
+                                let _ = win.update(cx, |_, window, cx| {
+                                    window.activate();
+                                    window.dispatch_action(Box::new(OpenSettings), cx);
+                                });
+                                cx.activate(true);
+                            } else {
+                                let preloaded = load_warm_preloaded(true, lg.clone());
+                                open_atlas_window(
+                                    cx,
+                                    rt_handle,
+                                    Some(preloaded),
+                                    lg,
+                                    Instant::now(),
+                                    Vec::new(),
+                                    false,
+                                    warm_resident,
+                                );
+                                if let Some(win) = cx.windows().into_iter().next() {
+                                    let _ = win.update(cx, |_, window, cx| {
+                                        window.dispatch_action(Box::new(OpenSettings), cx);
+                                    });
+                                }
+                                cx.activate(true);
+                            }
+                        }
+                        TrayCommand::Quit => {
+                            crate::dnd::windows::ole_clipboard::flush();
+                            atlas_win_space::tray::shutdown();
+                            cx.quit();
+                        }
                     });
                 }
             })
@@ -525,6 +637,246 @@ fn load_warm_preloaded(
     }
 }
 
+/// Where a new main window opens: cascaded off an open Atlas window (this
+/// process's frontmost one, else the one that spawned this process), else the
+/// placement saved at the last close, else `None` (caller centers it).
+fn restored_window_bounds(cx: &mut GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> {
+    // Asking the window for its display matters on mixed-DPI setups, where
+    // window and display rectangles are in different logical scales.
+    let open_window = cx
+        .window_stack()
+        .and_then(|stack| stack.first().copied())
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.windows().last().copied())
+        .and_then(|handle| {
+            cx.update_window(handle, |_, window, cx| {
+                (window.window_bounds(), window.display(cx))
+            })
+            .ok()
+        });
+    match open_window {
+        Some((from, display)) => cascade_from(cx, from, display),
+        None => parent_window_bounds().and_then(|from| cascade_from(cx, from, None)),
+    }
+    .or_else(|| saved_window_bounds(cx))
+}
+
+const CASCADE_ENV: &str = "ATLAS_CASCADE_FROM";
+
+/// Placement of the window the user last had in front, as `x,y,w,h,maximized`.
+static LAST_PLACEMENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Remember the active window's placement so a window opened from it, which may
+/// be a separate process, can cascade from it. Called while rendering.
+pub(crate) fn note_window_placement(window: &gpui::Window) {
+    if !window.is_window_active() {
+        return;
+    }
+    let (b, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+    };
+    let value = format!(
+        "{},{},{},{},{}",
+        f32::from(b.origin.x),
+        f32::from(b.origin.y),
+        f32::from(b.size.width),
+        f32::from(b.size.height),
+        u8::from(maximized)
+    );
+    if let Ok(mut last) = LAST_PLACEMENT.lock() {
+        *last = Some(value);
+    }
+}
+
+/// Hand this window's placement to a process about to open a new window.
+pub(crate) fn pass_window_placement(command: &mut std::process::Command) {
+    match LAST_PLACEMENT.lock().ok().and_then(|last| last.clone()) {
+        Some(value) => command.env(CASCADE_ENV, value),
+        None => command.env_remove(CASCADE_ENV),
+    };
+}
+
+fn parent_window_bounds() -> Option<WindowBounds> {
+    parse_placement(&std::env::var(CASCADE_ENV).ok()?)
+}
+
+fn parse_placement(value: &str) -> Option<WindowBounds> {
+    let n: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+    let [x, y, w, h, maximized] = n[..] else {
+        return None;
+    };
+    let bounds = gpui::Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)));
+    Some(if maximized != 0. {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
+/// One axis of the cascade: step forward, or back when that would leave the
+/// display, and always keep the window inside `[low, high]` when it fits.
+fn cascade_axis(pos: f32, len: f32, low: f32, high: f32) -> f32 {
+    const STEP: f32 = 48.;
+    let next = if pos + STEP + len > high {
+        pos - STEP
+    } else {
+        pos + STEP
+    };
+    next.min(high - len).max(low)
+}
+
+/// Same size as `from`, shifted 48 px right and down so its title bar stays
+/// clickable. Near the right/bottom edge it shifts left/up instead, and it is
+/// always kept wholly on the display holding `from`.
+fn cascade_from(
+    cx: &GpuiApp,
+    from: WindowBounds,
+    display: Option<std::rc::Rc<dyn gpui::PlatformDisplay>>,
+) -> Option<(WindowBounds, gpui::DisplayId)> {
+    let (bounds, maximized) = match from {
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+    };
+    let (x, y, w, h) = (
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    );
+    // The display holding most of the window decides which edges to avoid;
+    // `display` is that display when the window itself could be asked.
+    let overlap = |d: &std::rc::Rc<dyn gpui::PlatformDisplay>| {
+        let o = d.bounds().intersect(&bounds);
+        f32::from(o.size.width) * f32::from(o.size.height)
+    };
+    let displays = cx.displays();
+    let display = match display {
+        Some(display) => display,
+        None => displays
+            .iter()
+            .max_by(|a, b| overlap(a).total_cmp(&overlap(b)))?
+            .clone(),
+    };
+    let area = display.bounds();
+    let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
+    let (right, bottom) = (
+        left + f32::from(area.size.width),
+        top + f32::from(area.size.height),
+    );
+    let cascaded = gpui::Bounds::new(
+        gpui::point(
+            px(cascade_axis(x, w, left, right)),
+            px(cascade_axis(y, h, top, bottom)),
+        ),
+        bounds.size,
+    );
+    Some((
+        if maximized {
+            WindowBounds::Maximized(cascaded)
+        } else {
+            WindowBounds::Windowed(cascaded)
+        },
+        display.id(),
+    ))
+}
+
+fn usable_display_bounds(display: &dyn gpui::PlatformDisplay) -> gpui::Bounds<gpui::Pixels> {
+    let visible = display.visible_bounds();
+    if f32::from(visible.size.width) > 0. && f32::from(visible.size.height) > 0. {
+        visible
+    } else {
+        display.bounds()
+    }
+}
+
+/// Center a window of `desired` size inside `area`, shrinking it to fit when
+/// `area` is smaller (for example on a 1080p display at 150% DPI scaling where
+/// the logical working area is 1280×680 or 1280×720).
+fn fit_centered_bounds(
+    desired: gpui::Size<gpui::Pixels>,
+    area: gpui::Bounds<gpui::Pixels>,
+) -> gpui::Bounds<gpui::Pixels> {
+    let width = f32::from(desired.width).min(f32::from(area.size.width));
+    let height = f32::from(desired.height).min(f32::from(area.size.height));
+    let origin_x = f32::from(area.origin.x) + ((f32::from(area.size.width) - width) / 2.).max(0.);
+    let origin_y = f32::from(area.origin.y) + ((f32::from(area.size.height) - height) / 2.).max(0.);
+    gpui::Bounds::new(
+        gpui::point(px(origin_x), px(origin_y)),
+        size(px(width), px(height)),
+    )
+}
+
+fn default_window_bounds(cx: &GpuiApp) -> WindowBounds {
+    let desired = size(px(1280.), px(800.));
+    if let Some(display) = cx.primary_display() {
+        let area = usable_display_bounds(display.as_ref());
+        if f32::from(area.size.width) > 0. && f32::from(area.size.height) > 0. {
+            return WindowBounds::Windowed(fit_centered_bounds(desired, area));
+        }
+    }
+    WindowBounds::centered(desired, cx)
+}
+
+/// Placement saved at the last close, or `None` (first run, or the saved spot is
+/// no longer on any connected display, e.g. an unplugged monitor).
+fn saved_window_bounds(cx: &GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> {
+    let saved = atlas_core::util::config::load_window_state()?;
+    let bounds = gpui::Bounds::new(
+        gpui::point(px(saved.x), px(saved.y)),
+        size(px(saved.width.max(900.)), px(saved.height.max(560.))),
+    );
+    // The backend accepts bounds only on the display holding their center.
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| display.bounds().contains(&bounds.center()))?;
+    // The title bar must be reachable, or the window could not be dragged back.
+    let title_bar = gpui::Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
+    let visible = usable_display_bounds(display.as_ref()).intersect(&title_bar);
+    if f32::from(visible.size.width) < 100. || f32::from(visible.size.height) < 20. {
+        return None;
+    }
+    Some((
+        if saved.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        },
+        display.id(),
+    ))
+}
+
+fn save_window_placement(window: &gpui::Window) {
+    save_bounds(window.window_bounds());
+}
+
+/// Save the last placement seen while rendering, for exits that never reach the
+/// title-bar close callback (Ctrl+Q, closing the last tab).
+pub(crate) fn save_last_placement() {
+    let last = LAST_PLACEMENT.lock().ok().and_then(|last| last.clone());
+    if let Some(bounds) = last.as_deref().and_then(parse_placement) {
+        save_bounds(bounds);
+    }
+}
+
+fn save_bounds(bounds: WindowBounds) {
+    use atlas_core::util::config::{save_window_state, WindowState};
+    let (bounds, maximized) = match bounds {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+        // Fullscreen is not restored; remember the normal size instead.
+        WindowBounds::Fullscreen(b) => (b, false),
+    };
+    save_window_state(&WindowState {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        maximized,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_atlas_window(
     cx: &mut GpuiApp,
@@ -540,6 +892,7 @@ fn open_atlas_window(
         .as_ref()
         .map(|p| p.settings.show_titlebar)
         .unwrap_or_else(|| atlas_core::util::config::load_settings().show_titlebar);
+    let placement = restored_window_bounds(cx);
     let window_options = WindowOptions {
         // Windows delivers demand-driven frames through WM_PAINT. A hidden
         // window may never receive it, so visibility cannot wait for a frame.
@@ -568,7 +921,14 @@ fn open_atlas_window(
                 None
             }
         },
-        window_bounds: Some(WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+        window_bounds: Some(
+            placement
+                .clone()
+                .map_or_else(|| default_window_bounds(cx), |(bounds, _)| bounds),
+        ),
+        // Bounds are logical pixels of one display; without its id they would be
+        // checked against the primary display and discarded.
+        display_id: placement.map(|(_, display)| display),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("atlas".to_string()),
         ..Default::default()
@@ -668,9 +1028,15 @@ fn open_atlas_window(
         // about to quit, gated by the user's autosave-session setting.
         let weak_app = view.downgrade();
         let closing_app = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            #[cfg(windows)]
+            let mut close_to_tray = false;
             let allowed = closing_app
                 .update(cx, |app, cx| {
+                    #[cfg(windows)]
+                    {
+                        close_to_tray = app.state.settings.run_in_system_tray;
+                    }
                     let allowed = app.close_native_vault(false);
                     // The title-bar close destroys the window (and this
                     // view) before `on_app_quit` runs, so persist here.
@@ -681,18 +1047,31 @@ fn open_atlas_window(
                     allowed
                 })
                 .unwrap_or(true);
+            if allowed && !hidden_preview_lab {
+                save_window_placement(window);
+            }
             #[cfg(windows)]
-            if allowed && warm_resident && cx.windows().len() <= 1 {
-                // Trim idle working set shortly after the last window closes so
-                // the warm-resident host stays around ~15-25 MB RAM.
+            if allowed && cx.windows().len() <= 1 {
+                let keep_alive = warm_resident || close_to_tray;
+                // Trim idle working set when staying resident, or exit cleanly
+                // once the last window finishes closing.
                 cx.spawn(async move |cx| {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(500))
+                        .timer(std::time::Duration::from_millis(if keep_alive {
+                            500
+                        } else {
+                            50
+                        }))
                         .await;
-                    let should_trim = cx.update(|cx| cx.windows().is_empty());
-                    if should_trim {
-                        atlas_win_space::single_instance::trim_working_set();
-                    }
+                    let _ = cx.update(|cx| {
+                        if cx.windows().is_empty() {
+                            if keep_alive {
+                                atlas_win_space::single_instance::trim_working_set();
+                            } else {
+                                cx.quit();
+                            }
+                        }
+                    });
                 })
                 .detach();
             }
@@ -709,10 +1088,17 @@ fn open_atlas_window(
                 return std::future::ready(());
             }
             weak_app.update(cx, |app, _cx| app.save_on_quit()).ok();
+            // Windows still open means the title-bar close did not save placement.
+            if !hidden_preview_lab && !cx.windows().is_empty() {
+                save_last_placement();
+            }
             // OS end-session exits the process from inside gpui, so this,
             // not the end of `main`, is the last orderly point.
             #[cfg(windows)]
-            atlas_win_space::crash::mark_clean_exit();
+            {
+                atlas_win_space::tray::shutdown();
+                atlas_win_space::crash::mark_clean_exit();
+            }
             std::future::ready(())
         })
         .detach();
@@ -744,4 +1130,46 @@ fn open_atlas_window(
 #[cfg(feature = "ui-lab")]
 pub fn run_vault_diagnostic(directory: std::path::PathBuf) -> anyhow::Result<()> {
     app::vault::diagnostic::run(directory)
+}
+
+#[cfg(test)]
+mod cascade_tests {
+    use super::{cascade_axis, fit_centered_bounds};
+    use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn steps_forward_when_there_is_room() {
+        assert_eq!(cascade_axis(100., 900., 0., 1920.), 148.);
+    }
+
+    #[test]
+    fn steps_back_near_the_far_edge() {
+        // 1000 + 900 + 48 > 1920, so go back instead.
+        assert_eq!(cascade_axis(1000., 900., 0., 1920.), 952.);
+    }
+
+    #[test]
+    fn stays_inside_the_display() {
+        // Wider than the display: pinned to the near edge.
+        assert_eq!(cascade_axis(10., 1300., 0., 1080.), 0.);
+        // Stepping back would cross the near edge: clamped to it.
+        assert_eq!(cascade_axis(20., 1070., 0., 1080.), 0.);
+    }
+
+    #[test]
+    fn default_window_clamps_to_high_dpi_work_area() {
+        // 1920x1080 at 150% DPI scaling => 1280x680 logical work area.
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(680.)));
+        let fitted = fit_centered_bounds(size(px(1280.), px(800.)), area);
+        assert_eq!(fitted.origin, point(px(0.), px(0.)));
+        assert_eq!(fitted.size, size(px(1280.), px(680.)));
+    }
+
+    #[test]
+    fn default_window_centers_on_larger_display() {
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        let fitted = fit_centered_bounds(size(px(1280.), px(800.)), area);
+        assert_eq!(fitted.origin, point(px(320.), px(120.)));
+        assert_eq!(fitted.size, size(px(1280.), px(800.)));
+    }
 }

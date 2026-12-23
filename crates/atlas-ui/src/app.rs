@@ -266,6 +266,10 @@ pub struct App {
     // the active drag intersects its rectangle against them to drive the selection.
     pub(crate) rubber: Option<RubberDrag>,
     pub(crate) pending_folder_click: Option<crate::ui::click_navigation::FolderClick>,
+    /// Columns view press on a row left of the deepest column: `(pane, column, row)`.
+    /// The row is selected on press, but closing the columns to its right waits
+    /// for the release so the selection can be dragged into one of them.
+    pub(crate) pending_miller_collapse: Option<(TileId, usize, usize)>,
     pub(crate) recent_folder_navigation: Option<crate::ui::click_navigation::NavigationClick>,
     pub(crate) row_rects:
         std::cell::RefCell<HashMap<TileId, Vec<(usize, gpui::Bounds<gpui::Pixels>)>>>,
@@ -2212,8 +2216,8 @@ impl App {
 
         if paths.is_empty() {
             let active_dir = self
-                .tab_data_for(tile)
-                .and_then(|t| t.location.fs_dir().map(std::path::Path::to_path_buf));
+                .effective_pane_location(tile)
+                .and_then(|loc| loc.fs_dir().map(std::path::Path::to_path_buf));
             self.open_background_ctx_menu(active_dir, anchor, window, cx);
         } else {
             self.open_ctx_menu(paths, anchor, window, cx);

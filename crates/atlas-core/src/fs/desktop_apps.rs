@@ -229,7 +229,12 @@ pub fn ext_to_mime_types(ext: &str) -> &'static [&'static str] {
         }
         "json" => &["application/json", "text/plain"],
         "toml" => &["application/toml", "text/plain"],
-        "yaml" | "yml" => &["application/yaml", "text/plain"],
+        "yaml" | "yml" => &[
+            "application/x-yaml",
+            "application/yaml",
+            "text/yaml",
+            "text/plain",
+        ],
         "sh" | "bash" | "zsh" => &["application/x-shellscript", "text/plain"],
         "html" | "htm" => &["text/html"],
         "css" => &["text/css"],
@@ -426,30 +431,80 @@ fn update_mimeapps_default_applications(
     out
 }
 
+/// Queries the system's XDG MIME database for the exact MIME type of `path`
+/// (matching what `xdg-open` uses on double-click).
+#[cfg(unix)]
+fn query_file_mime_type(path: &Path) -> Option<String> {
+    let output = Command::new("xdg-mime")
+        .arg("query")
+        .arg("filetype")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mime = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    if mime.is_empty() || mime == "application/octet-stream" {
+        None
+    } else {
+        Some(mime)
+    }
+}
+
+#[cfg(not(unix))]
+fn query_file_mime_type(_path: &Path) -> Option<String> {
+    None
+}
+
+/// Computes the exact list of MIME types to associate when setting a default
+/// app for a file. Combines the OS-reported MIME type (if any) with the
+/// extension's specific MIME types, avoiding hijacking generic `text/plain`
+/// when more specific types exist (e.g. `.yaml`, `.md`, `.json`, `.rs`).
+fn target_mimes_for_default(ext: &str, queried_mime: Option<&str>) -> Vec<String> {
+    let mut targets: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, m: &str| {
+        let m = m.trim().to_ascii_lowercase();
+        if !m.is_empty() && !list.iter().any(|existing| existing == &m) {
+            list.push(m);
+        }
+    };
+
+    if let Some(q) = queried_mime {
+        push_unique(&mut targets, q);
+    }
+
+    let ext_mimes = ext_to_mime_types(ext);
+    let has_specific =
+        targets.iter().any(|m| m != "text/plain") || ext_mimes.iter().any(|m| *m != "text/plain");
+    for &mime in ext_mimes {
+        if has_specific && mime == "text/plain" {
+            continue;
+        }
+        push_unique(&mut targets, mime);
+    }
+    targets
+}
+
 /// Sets `app` as the default XDG application for the MIME type(s) of `path`
-/// by updating `~/.config/mimeapps.list`.
+/// by updating `~/.config/mimeapps.list` (and any existing desktop-specific
+/// `$desktop-mimeapps.list` files, plus `xdg-mime default` best-effort).
 pub fn set_default_app_for_file(app: &DesktopApp, path: &Path) -> std::io::Result<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default();
-    let file_mimes = ext_to_mime_types(ext);
-    if file_mimes.is_empty() {
+    let queried = query_file_mime_type(path);
+    let targets = target_mimes_for_default(ext, queried.as_deref());
+    if targets.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "Unknown file extension for default app association",
         ));
     }
-    let matched: Vec<&str> = file_mimes
-        .iter()
-        .copied()
-        .filter(|m| app.mime_types.iter().any(|am| am == m))
-        .collect();
-    let targets: &[&str] = if matched.is_empty() {
-        file_mimes
-    } else {
-        &matched
-    };
+    let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
@@ -457,15 +512,57 @@ pub fn set_default_app_for_file(app: &DesktopApp, path: &Path) -> std::io::Resul
             std::io::Error::new(std::io::ErrorKind::NotFound, "config directory not found")
         })?;
     std::fs::create_dir_all(&config_dir)?;
+
     let mimeapps = config_dir.join("mimeapps.list");
     let existing = std::fs::read_to_string(&mimeapps).unwrap_or_default();
-    let updated = update_mimeapps_default_applications(&existing, targets, &app.id);
-    std::fs::write(&mimeapps, updated)
+    let updated = update_mimeapps_default_applications(&existing, &target_refs, &app.id);
+    std::fs::write(&mimeapps, updated)?;
+
+    // Desktop-specific `$desktop-mimeapps.list` files take precedence over
+    // `mimeapps.list` in GNOME/KDE/XFCE/Cinnamon; update them if they exist.
+    if let Ok(desktops) = std::env::var("XDG_CURRENT_DESKTOP") {
+        for desktop in desktops.split(':').filter(|s| !s.is_empty()) {
+            let de_file =
+                config_dir.join(format!("{}-mimeapps.list", desktop.to_ascii_lowercase()));
+            if de_file.is_file() {
+                if let Ok(de_existing) = std::fs::read_to_string(&de_file) {
+                    let de_updated =
+                        update_mimeapps_default_applications(&de_existing, &target_refs, &app.id);
+                    let _ = std::fs::write(&de_file, de_updated);
+                }
+            }
+        }
+    }
+
+    // Best-effort `xdg-mime default` so desktop caches/portals pick up the change.
+    #[cfg(unix)]
+    {
+        let mut cmd = Command::new("xdg-mime");
+        cmd.arg("default").arg(&app.id);
+        for mime in &target_refs {
+            cmd.arg(mime);
+        }
+        let _ = cmd.status();
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_target_mimes_for_yaml_includes_x_yaml_and_preserves_text_plain() {
+        let targets = target_mimes_for_default("yaml", Some("application/x-yaml"));
+        assert!(targets.iter().any(|m| m == "application/x-yaml"));
+        assert!(targets.iter().any(|m| m == "application/yaml"));
+        assert!(targets.iter().any(|m| m == "text/yaml"));
+        assert!(!targets.iter().any(|m| m == "text/plain"));
+
+        let txt_targets = target_mimes_for_default("txt", Some("text/plain"));
+        assert_eq!(txt_targets, vec!["text/plain"]);
+    }
 
     #[test]
     fn test_update_mimeapps_default_applications() {

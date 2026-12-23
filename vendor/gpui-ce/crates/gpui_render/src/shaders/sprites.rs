@@ -195,16 +195,22 @@ pub mod polychrome_sprite {
         instance_id: u32,
         sprite: PolychromeSprite,
     ) -> PolychromeVertexData {
-        let vertex = rectangle_vertex(vertex_id, sprite.bounds);
+        // Outset by one device pixel so partly covered edge pixels of an unsnapped
+        // sprite are shaded. Snapped sprites get zero coverage there.
+        let corner = rectangle_corner(vertex_id);
+        let outset = vec2f(1.0, 1.0);
+        let viewport_position =
+            sprite.bounds.origin - outset + corner * (sprite.bounds.size + outset * 2.0);
+        let unit_position = (viewport_position - sprite.bounds.origin) / sprite.bounds.size;
         PolychromeVertexData {
-            position: vertex.clip_position,
+            position: viewport_to_clip_position(viewport_position),
             tile_position: atlas_texture_coordinates(
-                vertex.unit_position,
+                unit_position,
                 sprite.tile,
                 texture_dimensions(POLYCHROME_TEXTURE),
             ),
             sprite_id: instance_id,
-            clip_distances: clip_distances(vertex.viewport_position, sprite.content_mask.bounds),
+            clip_distances: clip_distances(viewport_position, sprite.content_mask.bounds),
         }
     }
 

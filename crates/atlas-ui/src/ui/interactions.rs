@@ -662,6 +662,8 @@ impl App {
             && click_count == 1
             && match (target, entry_idx) {
                 (RubberTarget::Pane(pane), Some(_)) => !self.details_press_outside_name(pane, pos),
+                // Dropzone tiles are whole-item targets; only empty space draws a marquee.
+                (RubberTarget::Dropzone, Some(_)) => true,
                 _ => false,
             };
         let selected_click = selected_click || item_drag;
@@ -1182,9 +1184,14 @@ impl App {
         let Some(state) = self.state.tab_states.get(&pane) else {
             return hits;
         };
+        // The column bounds (and so the marquee's content coords) start at the
+        // top of the column header; rows start below it. Without this offset
+        // every row was hit-tested one header-height too high.
+        let header_h =
+            crate::ui::views::miller_dg::MILLER_HEADER_H * self.state.settings.global_zoom;
         let visible = state.miller_visible_indices(column);
         hits.extend(
-            visible[selection_geometry::row_span(rt, rb, row_h, visible.len())]
+            visible[selection_geometry::body_row_span(rt, rb, header_h, row_h, visible.len())]
                 .iter()
                 .copied(),
         );
@@ -2104,6 +2111,7 @@ impl App {
     /// Cancel an in-flight rubber drag, restoring the pre-drag selection.
     pub(crate) fn cancel_rubber(&mut self) {
         self.pending_folder_click = None;
+        self.pending_miller_collapse = None;
         if let Some(r) = self.rubber.take() {
             match r.target {
                 RubberTarget::Pane(pane) => {
@@ -2612,6 +2620,11 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                         .is_some_and(|click| !ev.dragging() || click.moved(pos))
                     {
                         this.pending_folder_click = None;
+                    }
+                    // Released where the column view never saw it (outside the
+                    // window): drop the deferred click instead of replaying it later.
+                    if this.pending_miller_collapse.is_some() && !ev.dragging() {
+                        this.pending_miller_collapse = None;
                     }
                     if this.rubber.is_some() && !ev.dragging() {
                         this.rubber = None;

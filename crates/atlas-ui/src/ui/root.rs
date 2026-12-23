@@ -18,10 +18,7 @@ use atlas_model::pane::TabId;
 use atlas_model::settings::ViewMode;
 use gpui::prelude::*;
 use gpui::ColorExt as _;
-use gpui::{
-    div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection, SharedString,
-    Window,
-};
+use gpui::{div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection, Window};
 use gpui_component::{h_flex, v_flex, ActiveTheme, ElementExt as _};
 use std::path::PathBuf;
 
@@ -59,18 +56,8 @@ impl Render for DraggedCloudFiles {
 }
 
 impl Render for DraggedFiles {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.paths.len();
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().accent)
-            .text_color(cx.theme().accent_foreground)
-            .child(SharedString::from(rust_i18n::t!(
-                "root_elements",
-                count = n
-            )))
     }
 }
 
@@ -229,6 +216,7 @@ impl Render for App {
         let frame = crate::perf::next_frame();
         crate::perf::count("render.app");
         crate::icon_theme::set_icon_scale(window.scale_factor());
+        crate::note_window_placement(window);
         self.sync_focus_paint(cx);
         crate::perf::frame_summary(frame, || {
             let mut panes = 0;

@@ -13,6 +13,18 @@ pub(super) fn row_span(top: f32, bottom: f32, height: f32, count: usize) -> std:
     start..end
 }
 
+/// `row_span` for rows that start `body_top` below the content origin, e.g.
+/// Columns-view rows sitting under the column header.
+pub(super) fn body_row_span(
+    top: f32,
+    bottom: f32,
+    body_top: f32,
+    height: f32,
+    count: usize,
+) -> std::ops::Range<usize> {
+    row_span(top - body_top, bottom - body_top, height, count)
+}
+
 /// Full content-space hit testing, independent of the currently painted slice.
 pub(super) fn grid_hits(
     model: &GridHitModel,
@@ -97,6 +109,15 @@ mod tests {
         assert_eq!(row_span(-48.0, 1.0, 24.0, 100), 0..1);
         assert_eq!(row_span(2400.0, 4800.0, 24.0, 100), 100..100);
         assert!(row_span(24.0, 24.0, 24.0, 100).is_empty());
+    }
+
+    #[test]
+    fn body_rows_below_header_select_on_first_touch() {
+        // Header 28px, rows 26px: row 0 spans 28..54, row 1 spans 54..80.
+        assert!(body_row_span(0.0, 28.0, 28.0, 26.0, 10).is_empty());
+        assert_eq!(body_row_span(0.0, 29.0, 28.0, 26.0, 10), 0..1);
+        assert_eq!(body_row_span(53.0, 55.0, 28.0, 26.0, 10), 0..2);
+        assert_eq!(body_row_span(79.0, 200.0, 28.0, 26.0, 10), 1..7);
     }
 
     #[test]

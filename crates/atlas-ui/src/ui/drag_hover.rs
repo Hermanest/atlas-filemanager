@@ -1654,6 +1654,24 @@ mod tests {
     use gpui::{point, px, size, Bounds, Pixels};
 
     #[test]
+    fn folder_cannot_drop_into_itself_or_its_open_child_column() {
+        // Columns view keeps a pressed folder's own columns open during a drag,
+        // so they are reachable drop targets and must stay blocked.
+        let folder = PathBuf::from("/root/folder");
+        let into = |dest: &str| {
+            drop_is_structurally_blocked(
+                &DragHoverDropCommand::TransferTo(PathBuf::from(dest)),
+                std::slice::from_ref(&folder),
+                false,
+                false,
+            )
+        };
+        assert!(into("/root/folder"));
+        assert!(into("/root/folder/child"));
+        assert!(!into("/root/other"));
+    }
+
+    #[test]
     fn provisional_navigation_stays_frozen_across_target_changes_until_drop_or_cancel() {
         let now = Instant::now();
         let mut state = DragHoverState {

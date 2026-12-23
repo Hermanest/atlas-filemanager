@@ -154,11 +154,9 @@
 ### Windows 10 / 11
 
 - **Microsoft Store (recommended):** [Get Atlas on the Microsoft Store](https://apps.microsoft.com/detail/9MX95D1GDMR3) — free, auto-updating, with opt-in <kbd>Win+E</kbd> integration that cleanly restores File Explorer on uninstall.
-- **Direct download (0.3.0):** [Windows installer](https://github.com/neondeex/atlas-filemanager/releases/download/v0.3.0/AtlasSetup-0.3.0.exe) or [portable ZIP](https://github.com/neondeex/atlas-filemanager/releases/download/v0.3.0/Atlas-0.3.0-windows-x64-portable.zip). The portable build keeps its settings in a `data` folder next to `atlas.exe`.
+- **Direct download:** Windows installer and portable ZIP on [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest). The portable build keeps its settings in a `data` folder next to `atlas.exe`.
 
 ### Linux (`x86_64`)
-
-**0.3.0 is available:** [release notes and all downloads](https://github.com/neondeex/atlas-filemanager/releases/tag/v0.3.0). The signed repositories now serve `atlas-filemanager` 0.3.0, including the fix for the package name conflict reported in [#84](https://github.com/neondeex/atlas-filemanager/issues/84).
 
 Signed native repositories for APT, DNF, Pacman, and Zypper, plus AUR, AppImage, and Nix:
 
@@ -167,16 +165,13 @@ Signed native repositories for APT, DNF, Pacman, and Zypper, plus AUR, AppImage,
 curl -fsSL https://neondeex.github.io/atlas-filemanager/install-linux.sh | sudo bash
 ```
 
-If you installed Atlas with this script, your normal system update migrates `atlas` to `atlas-filemanager`. On Debian and Ubuntu, run `sudo apt update && sudo apt upgrade`. On Arch, run `sudo pacman -Syu` and confirm the replacement. The command to open the app is still `atlas`.
-
 ```bash
 # Arch Linux (AUR)
 paru -S atlas-filemanager-bin
 ```
 
-- **Package name:** the native package is called `atlas-filemanager` in every repository (`apt install atlas-filemanager`, `dnf install atlas-filemanager`, …). Do not install the distribution's own `atlas`, which is an unrelated linear-algebra library. The installer also replaces the repositories older versions added as `atlas` with `atlas-filemanager`.
-- **Portable downloads (0.3.0):** [AppImage](https://github.com/neondeex/atlas-filemanager/releases/download/v0.3.0/Atlas-0.3.0-x86_64.AppImage) or [tarball](https://github.com/neondeex/atlas-filemanager/releases/download/v0.3.0/atlas-0.3.0-linux-x86_64.tar.gz).
-- **Native packages & other formats:** [DEB, RPM, Arch, Flatpak, Snap and SHA256 checksums](https://github.com/neondeex/atlas-filemanager/releases/tag/v0.3.0).
+- **Package name:** `atlas-filemanager` across all native repositories (`apt`, `dnf`, `pacman`, `zypper`); launch with `atlas`.
+- **Portable & other formats:** AppImage, tarball, DEB, RPM, Flatpak, Snap, and SHA256 checksums on [GitHub Releases](https://github.com/neondeex/atlas-filemanager/releases/latest).
 - **Signed repositories & GPG:** [neondeex.github.io/atlas-filemanager](https://neondeex.github.io/atlas-filemanager/)
 - **Nix:** `flake.nix` is included at the repository root.
 

@@ -1,5 +1,5 @@
 // Resolve WinFsp only on first mount so Atlas still starts without its driver.
-fn main() {
+pub fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
