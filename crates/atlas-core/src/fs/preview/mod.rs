@@ -128,14 +128,7 @@ pub fn load_thumbnail(path: &std::path::Path, max_edge: u32) -> Option<ImageData
 
     let previewer = registry().for_path(path);
 
-    let decoded = if previewer.supports_thumbnail() {
-        previewer.thumbnail(path, max_edge)
-    } else {
-        // Also tried for other types: the decoder sniffs mislabeled images
-        ImagePreviewer.thumbnail(path, max_edge)
-    };
-
-    decoded.or_else(|| {
+    let cached = || {
         let (rgba, width, height) = freedesktop_thumbnail(path, max_edge)?;
 
         Some(ImageData {
@@ -143,7 +136,21 @@ pub fn load_thumbnail(path: &std::path::Path, max_edge: u32) -> Option<ImageData
             width,
             height,
         })
-    })
+    };
+
+    // The desktop's cache is cheaper than starting a process
+    if previewer.renders_via_external_process() {
+        return cached().or_else(|| previewer.thumbnail(path, max_edge));
+    }
+
+    let decoded = if previewer.supports_thumbnail() {
+        previewer.thumbnail(path, max_edge)
+    } else {
+        // Also tried for other types: the decoder sniffs mislabeled images
+        ImagePreviewer.thumbnail(path, max_edge)
+    };
+
+    decoded.or_else(cached)
 }
 
 pub async fn load_multi_thumbnail(
@@ -189,8 +196,51 @@ fn syntax_key(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::registry;
-    use atlas_model::preview_cache::PreviewResult;
+    use super::{load_thumbnail, registry, registry_mut};
+    use atlas_model::preview_cache::{ImageData, PreviewResult};
+    use atlas_model::previewer::Previewer;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    /// Like an extension thumbnailer over a type with no built-in thumbnail.
+    struct ExternalThumbnailer;
+
+    impl Previewer for ExternalThumbnailer {
+        fn id(&self) -> &'static str {
+            "external"
+        }
+
+        fn extensions(&self) -> &'static [&'static str] {
+            &["atlas-external-thumb"]
+        }
+
+        fn preview(&self, _path: &Path) -> PreviewResult {
+            PreviewResult::Binary { size: 0 }
+        }
+
+        fn thumbnail(&self, _path: &Path, max_edge: u32) -> Option<ImageData> {
+            Some(ImageData {
+                rgba: vec![0; 4],
+                width: max_edge as usize,
+                height: 1,
+            })
+        }
+
+        fn renders_via_external_process(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn external_thumbnailers_run_without_a_built_in_thumbnail() {
+        registry_mut().register_override(Arc::new(ExternalThumbnailer));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.atlas-external-thumb");
+        std::fs::write(&path, b"x").unwrap();
+
+        assert_eq!(load_thumbnail(&path, 64).unwrap().width, 64);
+    }
 
     fn preview_bytes(bytes: &[u8], ext: &str) -> PreviewResult {
         let registry = registry();
