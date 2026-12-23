@@ -758,6 +758,7 @@ name = "atlas-win-space"
 version = "0.1.0"
 dependencies = [
  "atlas-model",
+ "tracing",
  "windows 0.61.3",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
