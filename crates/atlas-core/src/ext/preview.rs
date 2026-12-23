@@ -133,7 +133,12 @@ impl Previewer for ExtensionPreviewer {
     }
 
     fn thumbnail(&self, path: &Path, max_edge: u32) -> Option<ImageData> {
-        let Some(cmd) = &self.thumbnail else {
+        // Commands write temp files, so private files keep the built-in thumbnail.
+        let Some(cmd) = self
+            .thumbnail
+            .as_ref()
+            .filter(|_| !crate::vault::live::is_private(path))
+        else {
             return self.base.thumbnail(path, max_edge);
         };
 
