@@ -47,7 +47,8 @@ run = "magick {input} {dir}/{stem}.png"
 
 `id` and command IDs must remain stable. `accepts.extensions` uses lowercase
 extensions without a dot; `dirs = true` accepts folders and `any = true`
-accepts everything.
+accepts everything. Commands with `preview = true` or `thumbnail = true` ignore
+`any` and must list their extensions.
 
 ## Extension kinds
 

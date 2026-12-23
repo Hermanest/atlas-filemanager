@@ -88,10 +88,13 @@ impl Accepts {
         if is_dir {
             return self.dirs;
         }
-        match ext {
-            Some(e) => self.extensions.iter().any(|x| x.eq_ignore_ascii_case(e)),
-            None => false,
-        }
+        ext.is_some_and(|e| self.lists_extension(e))
+    }
+
+    /// Whether `ext` is listed explicitly. Previews and thumbnails use this, since
+    /// `any` would replace the previewer of every file.
+    pub fn lists_extension(&self, ext: &str) -> bool {
+        self.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext))
     }
 }
 

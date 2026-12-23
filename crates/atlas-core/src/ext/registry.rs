@@ -166,7 +166,7 @@ impl Registry {
                 if !cmd.thumbnail {
                     continue;
                 }
-                if !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let Some(tools) = self.required_tools(cmd) else {
@@ -189,7 +189,7 @@ impl Registry {
                 if !cmd.preview {
                     continue;
                 }
-                if !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let Some(tools) = self.required_tools(cmd) else {
@@ -207,7 +207,7 @@ impl Registry {
                 continue;
             }
             for cmd in &extension.manifest.commands {
-                if !cmd.preview || !cmd.accepts.matches(Some(ext), false) {
+                if !cmd.preview || !cmd.accepts.lists_extension(ext) {
                     continue;
                 }
                 let missing: Vec<String> = cmd
@@ -588,6 +588,52 @@ accepts = { extensions = ["csv"] }
             .commands_for(&[(Some("csv".into()), false)])
             .is_empty());
         assert!(registry.declarative_commands().is_empty());
+    }
+
+    #[test]
+    fn accepts_any_does_not_claim_previews_or_thumbnails() {
+        let manifest = Manifest::parse(
+            r#"
+id = "wild"
+name = "Wild"
+kind = "declarative"
+
+[[commands]]
+id = "any-preview"
+title = "Any preview"
+preview = true
+requires = ["atlas-missing-tool"]
+accepts = { any = true }
+
+[[commands]]
+id = "any-thumb"
+title = "Any thumb"
+thumbnail = true
+accepts = { any = true }
+
+[[commands]]
+id = "csv-preview"
+title = "CSV preview"
+preview = true
+accepts = { any = true, extensions = ["csv"] }
+
+[[commands]]
+id = "any-menu"
+title = "Any menu"
+accepts = { any = true }
+"#,
+        )
+        .unwrap();
+        let registry = registry_with(manifest);
+
+        assert!(registry.previewer_for("txt").is_none());
+        assert!(registry.missing_preview_tools_for("txt").is_none());
+        assert!(registry.thumbnailer_for("txt").is_none());
+        assert_eq!(
+            registry.previewer_for("csv").unwrap().command.id,
+            "csv-preview"
+        );
+        assert_eq!(registry.commands_for(&[(None, false)]).len(), 1);
     }
 
     #[test]

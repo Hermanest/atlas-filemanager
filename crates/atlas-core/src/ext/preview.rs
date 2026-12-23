@@ -25,6 +25,14 @@ pub fn register_previewers(extensions: &Registry) {
         .filter(|e| e.enabled && e.manifest.kind != ExtKind::Builtin)
         .flat_map(|e| &e.manifest.commands)
         .filter(|cmd| cmd.preview || cmd.thumbnail)
+        .inspect(|cmd| {
+            if cmd.accepts.any {
+                tracing::warn!(
+                    "command `{}`: previews and thumbnails ignore `accepts.any`, list the extensions",
+                    cmd.id
+                );
+            }
+        })
         .flat_map(|cmd| &cmd.accepts.extensions)
         .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
         .collect();
