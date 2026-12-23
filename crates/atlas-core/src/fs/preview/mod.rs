@@ -160,11 +160,12 @@ pub async fn load_multi_thumbnail(
     tx: flume::Sender<BgResult>,
 ) {
     let thumbnail_path = path.clone();
-    let decoded =
-        tokio::task::spawn_blocking(move || load_thumbnail(&thumbnail_path, MAX_MULTI_THUMBNAIL_EDGE))
-            .await
-            .ok()
-            .flatten();
+    let decoded = tokio::task::spawn_blocking(move || {
+        load_thumbnail(&thumbnail_path, MAX_MULTI_THUMBNAIL_EDGE)
+    })
+    .await
+    .ok()
+    .flatten();
 
     let Some(ImageData {
         rgba,

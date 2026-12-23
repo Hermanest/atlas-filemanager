@@ -177,7 +177,7 @@ impl PreviewRegistry {
         if let Some(previewer) = self.by_ext_overrides.get(ext) {
             return previewer.clone();
         }
-        
+
         self.by_ext.get(ext).map_or_else(
             || self.fallback.clone(),
             |&index| self.previewers[index].clone(),
