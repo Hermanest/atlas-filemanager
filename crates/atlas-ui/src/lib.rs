@@ -781,6 +781,43 @@ fn cascade_from(
     ))
 }
 
+fn usable_display_bounds(display: &dyn gpui::PlatformDisplay) -> gpui::Bounds<gpui::Pixels> {
+    let visible = display.visible_bounds();
+    if f32::from(visible.size.width) > 0. && f32::from(visible.size.height) > 0. {
+        visible
+    } else {
+        display.bounds()
+    }
+}
+
+/// Center a window of `desired` size inside `area`, shrinking it to fit when
+/// `area` is smaller (for example on a 1080p display at 150% DPI scaling where
+/// the logical working area is 1280×680 or 1280×720).
+fn fit_centered_bounds(
+    desired: gpui::Size<gpui::Pixels>,
+    area: gpui::Bounds<gpui::Pixels>,
+) -> gpui::Bounds<gpui::Pixels> {
+    let width = f32::from(desired.width).min(f32::from(area.size.width));
+    let height = f32::from(desired.height).min(f32::from(area.size.height));
+    let origin_x = f32::from(area.origin.x) + ((f32::from(area.size.width) - width) / 2.).max(0.);
+    let origin_y = f32::from(area.origin.y) + ((f32::from(area.size.height) - height) / 2.).max(0.);
+    gpui::Bounds::new(
+        gpui::point(px(origin_x), px(origin_y)),
+        size(px(width), px(height)),
+    )
+}
+
+fn default_window_bounds(cx: &GpuiApp) -> WindowBounds {
+    let desired = size(px(1280.), px(800.));
+    if let Some(display) = cx.primary_display() {
+        let area = usable_display_bounds(display.as_ref());
+        if f32::from(area.size.width) > 0. && f32::from(area.size.height) > 0. {
+            return WindowBounds::Windowed(fit_centered_bounds(desired, area));
+        }
+    }
+    WindowBounds::centered(desired, cx)
+}
+
 /// Placement saved at the last close, or `None` (first run, or the saved spot is
 /// no longer on any connected display, e.g. an unplugged monitor).
 fn saved_window_bounds(cx: &GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> {
@@ -796,7 +833,7 @@ fn saved_window_bounds(cx: &GpuiApp) -> Option<(WindowBounds, gpui::DisplayId)> 
         .find(|display| display.bounds().contains(&bounds.center()))?;
     // The title bar must be reachable, or the window could not be dragged back.
     let title_bar = gpui::Bounds::new(bounds.origin, size(bounds.size.width, px(40.)));
-    let visible = display.bounds().intersect(&title_bar);
+    let visible = usable_display_bounds(display.as_ref()).intersect(&title_bar);
     if f32::from(visible.size.width) < 100. || f32::from(visible.size.height) < 20. {
         return None;
     }
@@ -884,10 +921,11 @@ fn open_atlas_window(
                 None
             }
         },
-        window_bounds: Some(placement.clone().map_or_else(
-            || WindowBounds::centered(size(px(1280.), px(800.)), cx),
-            |(bounds, _)| bounds,
-        )),
+        window_bounds: Some(
+            placement
+                .clone()
+                .map_or_else(|| default_window_bounds(cx), |(bounds, _)| bounds),
+        ),
         // Bounds are logical pixels of one display; without its id they would be
         // checked against the primary display and discarded.
         display_id: placement.map(|(_, display)| display),
@@ -1096,7 +1134,8 @@ pub fn run_vault_diagnostic(directory: std::path::PathBuf) -> anyhow::Result<()>
 
 #[cfg(test)]
 mod cascade_tests {
-    use super::cascade_axis;
+    use super::{cascade_axis, fit_centered_bounds};
+    use gpui::{point, px, size, Bounds};
 
     #[test]
     fn steps_forward_when_there_is_room() {
@@ -1115,5 +1154,22 @@ mod cascade_tests {
         assert_eq!(cascade_axis(10., 1300., 0., 1080.), 0.);
         // Stepping back would cross the near edge: clamped to it.
         assert_eq!(cascade_axis(20., 1070., 0., 1080.), 0.);
+    }
+
+    #[test]
+    fn default_window_clamps_to_high_dpi_work_area() {
+        // 1920x1080 at 150% DPI scaling => 1280x680 logical work area.
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(680.)));
+        let fitted = fit_centered_bounds(size(px(1280.), px(800.)), area);
+        assert_eq!(fitted.origin, point(px(0.), px(0.)));
+        assert_eq!(fitted.size, size(px(1280.), px(680.)));
+    }
+
+    #[test]
+    fn default_window_centers_on_larger_display() {
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
+        let fitted = fit_centered_bounds(size(px(1280.), px(800.)), area);
+        assert_eq!(fitted.origin, point(px(320.), px(120.)));
+        assert_eq!(fitted.size, size(px(1280.), px(800.)));
     }
 }

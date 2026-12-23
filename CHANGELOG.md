@@ -5,6 +5,8 @@ Write user-facing release notes here. Release headings use
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
 ### Added
 
 - Remember main window position, size and maximized state across launches, and cascade new windows so existing title bars remain accessible (#117).
@@ -14,14 +16,19 @@ Write user-facing release notes here. Release headings use
 
 ### Fixed
 
+- Windows: fixed intermittent startup freeze ("Not Responding") during the fast-boot WARP to hardware GPU hot swap by draining WARP before swapping the DirectComposition visual (#133).
+- Windows: embedded the Atlas application icon in `atlas.exe` so Alt+Tab, the taskbar, title bar, and Explorer show the Atlas logo (#126).
+- Windows: clamped default window bounds to the display's visible working area so first launch at high DPI scaling (such as 150% on 1080p) no longer places the title bar off-screen (#124).
+- Windows (installer build): **Open Atlas with Win+E** works again on newer Windows 11 builds that launch File Explorer directly without consulting Explorer shell verbs, using the same lightweight Win+E helper as the Microsoft Store build (#125).
 - Windows: re-enabling `Win+E` integration after another application took over the shell command now backs up the current owner and switches cleanly to Atlas instead of failing permanently (#103).
 - Linux: **Always open with…** now queries `xdg-mime query filetype`, writes all specific MIME aliases (including `application/x-yaml` / `application/yaml` / `text/yaml`) to `mimeapps.list` and existing desktop-specific `$desktop-mimeapps.list` files without hijacking `text/plain`, and no longer renders every "Always open with…" item with a checkmark icon (#113).
+- Linux: removed the overlapping `n assets` drag tooltip badge on non-Windows platforms (#94).
 - Preview: fitted images in the inspector can no longer be accidentally dragged off-center and no longer show a grab cursor when already fitted (#107).
 - Columns view: **Paste** (Ctrl+V, the command palette and the background menu) now pastes into the folder shown in the breadcrumb, the deepest open column, instead of the first column (#122).
 - Columns view: pressing a file or folder in an earlier column no longer closes the columns to its right, so it can be dragged into one of them; pressing an unselected item and dragging moves the file instead of drawing a selection box (#123).
+- Columns view: marquee selection accounts for the column header height so rows select immediately on first touch (#127).
 - Dropzone: dragging an unselected file drags it right away instead of drawing a selection box; dragging from empty Dropzone space still draws the box (#128).
 - Icons: switching away from an Atlas Windows theme no longer leaves some folders (open tabs, bookmarks, Dropzone items) with the yellow Windows folder icon while the rest use the new theme's folder icon (#129).
-- Windows (installer build): **Open Atlas with Win+E** works again on newer Windows 11 builds that launch File Explorer directly without consulting Explorer shell verbs, using the same lightweight Win+E helper as the Microsoft Store build (#125).
 
 ## [0.3.1] - 2026-12-16
 

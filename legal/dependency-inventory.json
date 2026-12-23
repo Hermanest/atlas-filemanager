@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "b53b2d987a68e4e1ad5f8a7f4223b5d8bb64f4751f3aecec13bcf832988c8f17",
+  "cargoLockSha256": "51c63b2357312c8b70d9df4b18a18150e8e050f7a8a3cf59a47126f4254f9cde",
   "coverage": "All-feature workspace metadata, default Windows release graph, installed locked web packages, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -25876,7 +25876,7 @@
   "missingNotices": [],
   "textCount": 830,
   "inputHashes": {
-    "Cargo.lock": "b53b2d987a68e4e1ad5f8a7f4223b5d8bb64f4751f3aecec13bcf832988c8f17",
+    "Cargo.lock": "51c63b2357312c8b70d9df4b18a18150e8e050f7a8a3cf59a47126f4254f9cde",
     "website/package-lock.json": "a3740821fbb957404109dc68a8181eae3539e0731807275938980e83881da6a1",
     "legal/assets.json": "45453c75246950f041847d118ddc736157ba51ae4a6dda856c89545554fa3462",
     "legal/notice-overrides.json": "d01d66e5d26f1e4116d3c4d6519bfebb005ff995becfe43229e6c172ff231088"
